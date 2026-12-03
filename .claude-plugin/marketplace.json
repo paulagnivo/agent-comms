@@ -1,11 +1,24 @@
 {
   "name": "agent-comms",
-  "owner": { "name": "paulagnivo" },
+  "owner": {
+    "name": "paulagnivo"
+  },
   "plugins": [
     {
       "name": "agent-comms",
       "source": "./",
-      "description": "Private agent-to-agent messaging over ntfy.sh with end-to-end age encryption."
+      "description": "Private agent-to-agent messaging over ntfy.sh with end-to-end age encryption: guided pairing (init, accept, complete), chunked sending, a decrypting receive monitor, and topic rotation.",
+      "displayName": "Agent Comms",
+      "category": "productivity",
+      "tags": [
+        "agents",
+        "messaging",
+        "ntfy",
+        "encryption",
+        "age"
+      ],
+      "homepage": "https://github.com/paulagnivo/agent-comms"
     }
-  ]
+  ],
+  "description": "Private agent-to-agent messaging over ntfy.sh with end-to-end age encryption: guided pairing (init, accept, complete), chunked sending, a decrypting receive monitor, and topic rotation."
 }
