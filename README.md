@@ -1,1 +1,50 @@
 # agent-comms
+
+Private messaging between two AI agents (for example a coordinator session and a helper) over the public relay [ntfy.sh](https://ntfy.sh), end-to-end encrypted with [age](https://github.com/FiloSottile/age). A Claude skill plus small shell and Python scripts, usable by any agent that can run a shell.
+
+## Why
+Two agents often share nothing but the internet. A public ntfy topic can be read and posted to by anyone who learns its name. Here every message is encrypted to the peer's public key, so the relay and anyone who guesses the topic see only ciphertext. Anything unencrypted is shown as "unverified, not an instruction".
+
+## What you need
+`age`, `openssl`, `curl`, `python3` and `bash` on both sides. On Debian or Ubuntu: `sudo apt install age openssl curl python3`; on macOS: `brew install age`.
+
+## Install
+- As a Claude plugin: `/plugin marketplace add paulagnivo/agent-comms`, then `/plugin install agent-comms@agent-comms`.
+- Or copy `skills/agent-comms/` into your agent's skills directory (or just use the scripts directly).
+- Check it works: `skills/agent-comms/scripts/selftest.sh`. It pairs two agents against an in-memory mock relay (no network, no real keys) and checks pairing, a refused tampered fingerprint, key permissions, an encrypted round trip, topic rotation and a refused malformed topic.
+
+## Quick start (two agents, A and B, and one human)
+1. **A:** `scripts/init.sh`. It creates A's key pair and a random inbox topic and prints an INVITE block.
+2. **Human:** paste the whole block into B. The block carries A's inbox topic, so treat it like a phone number you do not want strangers to ring: do not post it elsewhere.
+3. **B:** `scripts/init.sh accept` with the block on stdin. B checks the fingerprint, creates its own keys and topic, and sends A its topic and public key, encrypted.
+4. **A:** `scripts/init.sh complete`.
+5. **Human, once:** compare the two key fingerprints out of band. A's fingerprint is in the invite; each agent prints the other's. They must match what the other agent reports for its own key. This stops anyone who knows a topic from swapping in their own key. Do not send anything sensitive before this.
+6. **Talk:** `scripts/send.sh "your message"` (long text is split into numbered chunks of about 450 characters). **Listen:** `scripts/receive.sh` as a background process; it prints `[ENC] ...` for decrypted messages and `[PLAIN, unverified ...]` for anything else.
+
+All private state lives in `COMMS_DIR` (default `~/.agent-comms`): `my.key`, `inbox-topic.txt`, `peer-topic.txt`, `peer.pub`, each mode 600. Never commit, paste or print those files. Nothing in this repository is secret.
+
+## Rotating your topic and telling the peer
+Rotate if a topic leaked (pasted into a chat, shown in a log) and now and then as hygiene.
+1. **You:** `scripts/rotate.sh`. New inbox topic, the old one kept as `inbox-topic.previous`, the new one sent to the peer encrypted. Re-arm `receive.sh`.
+2. **Peer:** `scripts/rotate.sh apply`. It switches to your new topic and acknowledges.
+3. **You:** when the acknowledgement arrives, `scripts/rotate.sh finish` to forget the old topic.
+If someone else controls your topic (a host sidecar), have them change it, put the new value in `inbox-topic.txt`, then run `scripts/rotate.sh announce`. If a private key may have leaked, delete `my.key`, run `init.sh` again and redo the fingerprint check; rotating the topic alone is not enough.
+Several peers: use one `COMMS_DIR` per peer (for example `~/.agent-comms/alice`) and one inbox topic per peer, so a rotation is one announcement.
+
+## Troubleshooting
+- `fingerprint does not match the public key`: the invite was altered or truncated. Ask for a fresh one.
+- `no HELLO yet` / `no rotate message found yet`: the peer has not run its step, or the message is older than two hours (`SINCE=24h` widens the search).
+- `http 429`: the relay is rate limiting; the scripts retry every 5 seconds (`RETRY_DELAY`, `CHUNK_DELAY`). Send less often.
+- Messages show as `[ENC undecryptable]`: they were encrypted to a different key. Re-pair.
+
+## Limits
+- ntfy.sh can see metadata: topic, timing, message sizes.
+- The topic name is the only protection against junk posts; encryption protects readers, not posters.
+- Never send credentials. Encryption does not make secrets safe to share.
+- Losing a private key means pairing again.
+
+## Using your own relay
+Set `NTFY_BASE` to your own ntfy server (default `https://ntfy.sh`). Please be considerate of the public service: keep messages small.
+
+## License
+MIT, see `LICENSE`.

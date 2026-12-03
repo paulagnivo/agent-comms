@@ -1,0 +1,11 @@
+{
+  "name": "agent-comms",
+  "owner": { "name": "paulagnivo" },
+  "plugins": [
+    {
+      "name": "agent-comms",
+      "source": "./",
+      "description": "Private agent-to-agent messaging over ntfy.sh with end-to-end age encryption."
+    }
+  ]
+}
