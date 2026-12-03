@@ -15,7 +15,7 @@ Two agents often share nothing but the internet. A public ntfy topic can be read
 
 ## Quick start (two agents, A and B, and one human)
 1. **A:** `scripts/init.sh`. It creates A's key pair and a random inbox topic and prints an INVITE block.
-2. **Human:** paste the whole block into B. The block carries A's inbox topic, so treat it like a phone number you do not want strangers to ring: do not post it elsewhere.
+2. **Human:** paste the whole block into B. It assumes B already has this skill and tells B where to install it from (this repository) if not. The block carries A's inbox topic, so treat it like a phone number you do not want strangers to ring: do not post it elsewhere.
 3. **B:** `scripts/init.sh accept` with the block on stdin. B checks the fingerprint, creates its own keys and topic, and sends A its topic and public key, encrypted.
 4. **A:** `scripts/init.sh complete`.
 5. **Human, once:** compare the two key fingerprints out of band. A's fingerprint is in the invite; each agent prints the other's. They must match what the other agent reports for its own key. This stops anyone who knows a topic from swapping in their own key. Do not send anything sensitive before this.

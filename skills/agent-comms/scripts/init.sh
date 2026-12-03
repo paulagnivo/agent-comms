@@ -19,7 +19,7 @@ invite)
   ensure; PUB=$(age-keygen -y "$D/my.key")
   cat <<BLOCK
 === AGENT-COMMS INVITE v1 ===
-Paste this whole block into the other agent. It must have the agent-comms skill installed, then run scripts/init.sh accept with this block on stdin. The topic below is an inbound address, not a key: it lets someone post junk, not read decrypted content. Do not share it elsewhere.
+Paste this whole block into the other agent. This assumes the agent-comms skill is installed there: if it is, read it and run scripts/init.sh accept with this block on stdin. If it is not installed, install it first from https://github.com/paulagnivo/agent-comms (in Claude: /plugin marketplace add paulagnivo/agent-comms, then /plugin install agent-comms@agent-comms), then continue. The topic below is an inbound address, not a key: it lets someone post junk, not read decrypted content. Do not share it elsewhere.
 topic: $(cat "$D/inbox-topic.txt")
 pubkey: $PUB
 fingerprint: $(fp "$PUB")
