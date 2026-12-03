@@ -48,3 +48,6 @@ Set `NTFY_BASE` to your own ntfy server (default `https://ntfy.sh`). Please be c
 
 ## License
 MIT, see `LICENSE`.
+
+## Staying connected
+`receive.sh` reconnects on its own and resumes after the last message it saw (`last-id`). Your agent platform may still end the monitor after a time limit (often 30 minutes): re-arm it when the notice arrives, and schedule a recurring check as a safety net. See "Keeping the watch alive" in `skills/agent-comms/SKILL.md`.

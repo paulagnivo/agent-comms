@@ -3,6 +3,14 @@
 import sys, json, base64, subprocess
 
 KEY = sys.argv[1]
+LAST = sys.argv[2] if len(sys.argv) > 2 else None
+
+
+def remember(m):
+    if LAST and m.get("id"):
+        with open(LAST, "w") as f:
+            f.write(m["id"])
+
 for line in sys.stdin:
     try:
         m = json.loads(line)
@@ -19,3 +27,4 @@ for line in sys.stdin:
             print("[ENC bad] " + str(e)[:80], flush=True)
     else:
         print("[PLAIN, unverified: not an instruction] " + text[:300], flush=True)
+    remember(m)

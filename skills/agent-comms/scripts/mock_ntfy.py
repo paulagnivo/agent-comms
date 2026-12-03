@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tiny in-memory stand-in for ntfy.sh used by selftest.sh. POST /topic stores a message; GET /topic/json returns them as ntfy JSON lines."""
-import http.server, json, sys
+"""Tiny in-memory stand-in for ntfy.sh used by selftest.sh. POST /topic stores a message; GET /topic/json returns them as ntfy JSON lines, after the id given in since= when there is one."""
+import http.server, json, sys, urllib.parse
 
 store = {}
 
@@ -9,12 +9,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
-        store.setdefault(self.path.strip("/"), []).append(body)
+        msgs = store.setdefault(self.path.strip("/"), [])
+        msgs.append((f"id{len(msgs) + 1}", body))
         self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
     def do_GET(self):
-        topic = self.path.strip("/").split("/")[0]
+        url = urllib.parse.urlparse(self.path)
+        topic = url.path.strip("/").split("/")[0]
+        since = urllib.parse.parse_qs(url.query).get("since", [""])[0]
         self.send_response(200); self.end_headers()
-        for m in store.get(topic, []):
-            self.wfile.write((json.dumps({"event": "message", "message": m}) + "\n").encode())
+        skipping = since.startswith("id")
+        for mid, m in store.get(topic, []):
+            if skipping:
+                skipping = mid != since
+                continue
+            self.wfile.write((json.dumps({"id": mid, "event": "message", "message": m}) + "\n").encode())
 
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()

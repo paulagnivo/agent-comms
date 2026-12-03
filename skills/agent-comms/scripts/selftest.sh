@@ -33,4 +33,13 @@ BAD=$(printf '{"rotate":"v1","topic":"../x"}' | age -r "$(age-keygen -y "$T/a/my
 printf 'ENC1 %s' "$BAD" | curl -s --data-binary @- "$NTFY_BASE/$(cat "$T/a/inbox-topic.txt")" >/dev/null
 BEFORE=$(cat "$T/a/peer-topic.txt"); COMMS_DIR="$T/a" "$HERE/rotate.sh" apply >/dev/null 2>&1 || true
 [ "$(cat "$T/a/peer-topic.txt")" = "$BEFORE" ] || fail "a malformed topic was accepted"
-echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored"
+# receive.sh resumes after the last message it saw, so a re-armed monitor neither misses nor repeats one
+COMMS_DIR="$T/b" "$HERE/send.sh" "resume one" >/dev/null; COMMS_DIR="$T/b" "$HERE/send.sh" "resume two" >/dev/null
+OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+echo "$OUT" | grep -q "resume two" || fail "receive.sh missed a message: $OUT"
+[ -s "$T/a/last-id" ] || fail "receive.sh did not remember the last message"
+COMMS_DIR="$T/b" "$HERE/send.sh" "resume three" >/dev/null
+OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+echo "$OUT" | grep -q "resume three" || fail "receive.sh missed the new message after a re-arm: $OUT"
+echo "$OUT" | grep -q "resume one\|resume two" && fail "receive.sh repeated a message after a re-arm: $OUT"
+echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats"
