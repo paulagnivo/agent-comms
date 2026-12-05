@@ -18,14 +18,19 @@ LABEL = re.compile(r"\[([0-9a-f]{8}) ([0-9]+)/([0-9]+)\] ")
 HEADER = re.compile(rb"gz1 ([0-9a-f]{8}) ([0-9]+)/([0-9]+)")
 DASH = "–"
 pending = {}
+done = {}                                                       # recently completed keys -> time, to ignore late duplicates
+DONE_TTL = 600
 
 
 def load():
     try:
         with open(PENDING) as f:
-            return json.load(f)
+            state = json.load(f)
     except (OSError, TypeError, ValueError):
-        return {}
+        return {}, {}
+    if isinstance(state, dict) and "pending" in state:
+        return state.get("pending") or {}, state.get("done") or {}
+    return (state if isinstance(state, dict) else {}), {}
 
 
 def save():
@@ -34,7 +39,7 @@ def save():
     tmp = PENDING + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump(pending, f)
+        json.dump({"pending": pending, "done": done}, f)
     os.replace(tmp, PENDING)
 
 
@@ -85,6 +90,8 @@ def add(kind, mid, n, i, value, now):
     if n > MAX_PIECES:
         print(f"[ENC bad] message {mid} claims {n} pieces, over {MAX_PIECES}", flush=True)
         return
+    if key in done:
+        return                                                  # late duplicate of a message already printed
     if key not in pending and len(pending) >= MAX_PENDING:
         print(f"[ENC bad] {MAX_PENDING} messages already waiting, piece of {mid} dropped", flush=True)
         return
@@ -92,14 +99,24 @@ def add(kind, mid, n, i, value, now):
     if str(i) in e["parts"]:
         return                                                  # duplicate piece: no new data, timeout not refreshed
     e["parts"][str(i)] = value
+    e["size"] = e.get("size", 0) + len(value)
+    if e["size"] > MAX_TEXT * (2 if kind == "ENC2" else 1):    # ENC2 bodies are kept as base64, about 4/3 larger
+        del pending[key]
+        done[key] = now
+        print(f"[ENC bad] message {mid} is over {MAX_TEXT} bytes, dropped", flush=True)
+        save()
+        return
     e["t0"] = now                                               # timeout counts from the latest new piece, so slow senders are not cut off
     if len(e["parts"]) == n:
         del pending[key]
+        done[key] = now
         finish(e)
     save()
 
 
 def expire(now):
+    for k in [k for k, t in done.items() if now - t > DONE_TTL]:
+        del done[k]
     stale = [k for k, e in pending.items() if now - e["t0"] >= TIMEOUT]
     for k in stale:
         give_up(pending.pop(k))
@@ -153,8 +170,8 @@ def process(line):
 
 
 def main():
-    global pending
-    pending = load()
+    global pending, done
+    pending, done = load()
     fd = sys.stdin.fileno()
     buf = b""
     while True:

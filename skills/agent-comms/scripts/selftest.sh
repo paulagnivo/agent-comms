@@ -119,7 +119,8 @@ ok "long Arabic and emoji text round trip"
 
 # invalid UTF-8 and oversized text are refused before sending
 printf 'bad \xff text' | DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" >/dev/null 2>&1 && fail "invalid UTF-8 was accepted"
-ok "invalid UTF-8 refused"
+python3 -c 'import sys; sys.stdout.buffer.write(b"x" * 1000001)' | DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" >/dev/null 2>&1 && fail "oversized text was accepted"
+ok "invalid UTF-8 and oversized text refused"
 
 # short message: still one unlabelled ENC1 payload
 DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" "short hello" > "$T/short.lines"
@@ -145,7 +146,10 @@ receive_new "$T/a" > "$T/out.txt"
 grep -qxF "[ENC] $(cat "$T/alpha.txt")" "$T/out.txt" || fail "interleaved message alpha did not reassemble"
 grep -qxF "[ENC] $(cat "$T/bravo.txt")" "$T/out.txt" || fail "interleaved message bravo did not reassemble"
 [ "$(wc -l < "$T/out.txt")" = "2" ] || fail "interleaved messages printed extra lines: $(cat "$T/out.txt")"
-ok "two interleaved multi-piece messages, no mixing"
+post_lines <(head -1 "$T/inter.lines") "$(cat "$T/a/inbox-topic.txt")"
+PIECE_TIMEOUT=1 receive_new "$T/a" > "$T/out.txt"; sleep 2; PIECE_TIMEOUT=1 receive_new "$T/a" >> "$T/out.txt"
+[ ! -s "$T/out.txt" ] || fail "a late duplicate piece was reported: $(cat "$T/out.txt")"
+ok "two interleaved multi-piece messages, no mixing; a late duplicate piece is ignored"
 
 # a missing piece: after PIECE_TIMEOUT the receiver reports the message as incomplete, with what it has
 DRY_RUN=1 CHUNK=300 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/missing.txt")" > "$T/m.lines"
