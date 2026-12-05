@@ -2,15 +2,16 @@
 """Reads ntfy JSON lines on stdin and prints decrypted messages.
 usage: monitor.py IDENTITY_FILE [LAST_ID_FILE] [PENDING_FILE]
 ENC1 and ENC2 payloads are decrypted with the age identity. Pieces of a multi-piece message are buffered by
-(kind, id, N) until all N arrive, then printed as one "[ENC] text" message. A message still incomplete PIECE_TIMEOUT
-seconds (default 120) after its first piece is reported as incomplete. PENDING_FILE keeps the buffers across reconnects.
+(kind, id, N) until all N arrive, then printed as one "[ENC] text" message. A message with no new piece for PIECE_TIMEOUT
+seconds (default 120) is reported as incomplete. PENDING_FILE keeps the buffers across reconnects.
 Anything else is printed as unverified."""
-import base64, gzip, json, os, re, select, subprocess, sys, time
+import base64, json, os, re, select, subprocess, sys, time, zlib
 
 KEY = sys.argv[1]
 LAST = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
 PENDING = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
 TIMEOUT = float(os.environ.get("PIECE_TIMEOUT", "120"))
+MAX_TEXT = int(os.environ.get("MAX_TEXT", "1000000"))   # cap on a decompressed message, against gzip bombs
 LABEL = re.compile(r"\[([0-9a-f]{4}) ([0-9]+)/([0-9]+)\] ")
 HEADER = re.compile(rb"gz1 ([0-9a-f]{4}) ([0-9]+)/([0-9]+)")
 DASH = "–"
@@ -55,7 +56,12 @@ def finish(e):
         print("[ENC] " + "".join(parts), flush=True)
         return
     try:
-        text = gzip.decompress(b"".join(base64.b64decode(p) for p in parts)).decode("utf-8")
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        raw = d.decompress(b"".join(base64.b64decode(p) for p in parts), MAX_TEXT + 1)
+        if len(raw) > MAX_TEXT or not d.eof:
+            print(f"[ENC2 bad] message {e['id']} is over {MAX_TEXT} bytes or truncated", flush=True)
+            return
+        text = raw.decode("utf-8")
     except Exception:
         print(f"[ENC2 bad] message {e['id']} does not decompress", flush=True)
         return
@@ -76,6 +82,7 @@ def add(kind, mid, n, i, value, now):
     key = f"{kind} {mid} {n}"
     e = pending.setdefault(key, {"kind": kind, "id": mid, "n": n, "t0": now, "parts": {}})
     e["parts"].setdefault(str(i), value)
+    e["t0"] = now                                               # timeout counts from the latest piece, so slow senders are not cut off
     if len(e["parts"]) == n:
         del pending[key]
         finish(e)
