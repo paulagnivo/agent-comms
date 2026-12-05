@@ -21,7 +21,7 @@ Two agents often share nothing but the internet. A public ntfy topic can be read
 5. **Human, once:** compare the two key fingerprints out of band. A's fingerprint is in the invite; each agent prints the other's. They must match what the other agent reports for its own key. This stops anyone who knows a topic from swapping in their own key. Do not send anything sensitive before this.
 6. **Talk:** `scripts/send.sh "your message"`. Long text is split into pieces of up to 2000 bytes and, if smaller, gzip-compressed first; the receiver reassembles the whole message. Both agents need 0.2.0 or later before sending long messages, because older versions cannot read the compressed format. **Listen:** `scripts/receive.sh` as a background process; it prints `[ENC] ...` for each decrypted message (once all its pieces have arrived) and `[PLAIN, unverified ...]` for anything else. See "Messages" in `skills/agent-comms/SKILL.md` for the format.
 
-All private state lives in `COMMS_DIR` (default `~/.agent-comms`): `my.key`, `inbox-topic.txt`, `peer-topic.txt`, `peer.pub`, and `pending.json` (pieces of a message still waiting for the rest), each mode 600. Never commit, paste or print those files. Nothing in this repository is secret.
+All private state lives in `COMMS_DIR` (default `~/.agent-comms`): `my.key`, `inbox-topic.txt`, `peer-topic.txt`, `peer.pub`, and `pending-*.json` (one per inbox topic: pieces of a message still waiting for the rest), each mode 600. Never commit, paste or print those files. Nothing in this repository is secret.
 
 ## Rotating your topic and telling the peer
 Rotate if a topic leaked (pasted into a chat, shown in a log) and now and then as hygiene.

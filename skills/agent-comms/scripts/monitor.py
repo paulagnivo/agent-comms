@@ -20,6 +20,7 @@ DASH = "–"
 pending = {}
 done = {}                                                       # recently completed keys -> time, to ignore late duplicates
 DONE_TTL = 600
+REPLAY_QUIET = float(os.environ.get("REPLAY_QUIET", "2"))   # seconds of silence that mark the end of a replay
 
 
 def load():
@@ -36,7 +37,7 @@ def load():
 def save():
     if not PENDING:
         return
-    tmp = PENDING + ".tmp"
+    tmp = f"{PENDING}.{os.getpid()}.tmp"                         # unique per process
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump({"pending": pending, "done": done}, f)
@@ -86,6 +87,9 @@ def give_up(e):
 
 
 def add(kind, mid, n, i, value, now):
+    if n == 1:                                                  # whole message in one piece: no buffering needed
+        finish({"kind": kind, "id": mid, "n": 1, "parts": {"1": value}})
+        return
     key = f"{kind} {mid} {n}"
     if n > MAX_PIECES:
         print(f"[ENC bad] message {mid} claims {n} pieces, over {MAX_PIECES}", flush=True)
@@ -99,7 +103,7 @@ def add(kind, mid, n, i, value, now):
     if str(i) in e["parts"]:
         return                                                  # duplicate piece: no new data, timeout not refreshed
     e["parts"][str(i)] = value
-    e["size"] = e.get("size", 0) + len(value)
+    e["size"] = e.get("size", 0) + len(value.encode("utf-8"))  # bytes; ENC2 values are base64 text
     if e["size"] > MAX_TEXT * (2 if kind == "ENC2" else 1):    # ENC2 bodies are kept as base64, about 4/3 larger
         del pending[key]
         done[key] = now
@@ -138,7 +142,7 @@ def handle(m):
             print("[ENC bad text] not valid UTF-8", flush=True)
             return
         lab = LABEL.match(s)
-        if lab and int(lab.group(3)) >= 2 and 1 <= int(lab.group(2)) <= int(lab.group(3)):
+        if lab and int(lab.group(3)) >= 1 and 1 <= int(lab.group(2)) <= int(lab.group(3)):
             add("ENC1", lab.group(1), int(lab.group(3)), int(lab.group(2)), s[lab.end():], now)
         else:
             print("[ENC] " + s, flush=True)
@@ -174,13 +178,18 @@ def main():
     pending, done = load()
     fd = sys.stdin.fileno()
     buf = b""
+    replaying = True                                            # hold expiry until the replay after a reconnect has been read
     while True:
-        expire(time.time())
+        if not replaying:
+            expire(time.time())
         wait = None
-        if pending:
+        if replaying:
+            wait = REPLAY_QUIET
+        elif pending:
             wait = max(0.0, min(e["t0"] for e in pending.values()) + TIMEOUT - time.time())
         ready, _, _ = select.select([fd], [], [], wait)
         if not ready:
+            replaying = False                                   # stream went quiet: the replay is done
             continue
         data = os.read(fd, 65536)
         if not data:
@@ -191,7 +200,7 @@ def main():
             process(line)
     if buf.strip():
         process(buf)
-
+    expire(time.time())
 
 if __name__ == "__main__":
     main()

@@ -151,6 +151,24 @@ PIECE_TIMEOUT=1 receive_new "$T/a" > "$T/out.txt"; sleep 2; PIECE_TIMEOUT=1 rece
 [ ! -s "$T/out.txt" ] || fail "a late duplicate piece was reported: $(cat "$T/out.txt")"
 ok "two interleaved multi-piece messages, no mixing; a late duplicate piece is ignored"
 
+# a short message that looks like a piece label still arrives unchanged
+printf '%s' "[0badc0de 1/2] literal text" > "$T/lit.txt"
+COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/lit.txt")" >/dev/null
+receive_new "$T/a" > "$T/out.txt"
+same_message "$T/out.txt" "$T/lit.txt" || fail "label-like short message was not delivered unchanged: $(cat "$T/out.txt")"
+ok "short message that looks like a label arrives unchanged"
+
+# a restart after a gap longer than PIECE_TIMEOUT: the replayed later pieces still complete the message
+DRY_RUN=1 CHUNK=300 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/missing.txt")" > "$T/g.lines"
+head -1 "$T/g.lines" > "$T/g1.lines"; tail -n +2 "$T/g.lines" > "$T/g2.lines"
+post_lines "$T/g1.lines" "$(cat "$T/a/inbox-topic.txt")"
+PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
+sleep 4
+post_lines "$T/g2.lines" "$(cat "$T/a/inbox-topic.txt")"
+PIECE_TIMEOUT=3 receive_new "$T/a" >> "$T/out.txt"
+same_message "$T/out.txt" "$T/missing.txt" || fail "pieces replayed after a long gap did not complete the message: $(cat "$T/out.txt")"
+ok "pieces replayed after a gap longer than the timeout still complete the message"
+
 # a missing piece: after PIECE_TIMEOUT the receiver reports the message as incomplete, with what it has
 DRY_RUN=1 CHUNK=300 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/missing.txt")" > "$T/m.lines"
 N=$(wc -l < "$T/m.lines")

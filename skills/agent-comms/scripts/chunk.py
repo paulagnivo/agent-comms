@@ -8,8 +8,9 @@ Payloads (framing is documented in SKILL.md, "Messages"):
 Text over 1000 characters is gzip-compressed, and only when the compressed bytes are smaller.
 env CHUNK: maximum plain bytes per piece (default 2000, at least 16). Every payload must stay under the ntfy limit of 4096 bytes.
 """
-import base64, gzip, os, secrets, subprocess, sys
+import base64, gzip, os, re, secrets, subprocess, sys
 
+LABEL_LIKE = re.compile(rb"\[[0-9a-f]{8} [0-9]+/[0-9]+\] ")
 NTFY_MAX = 4096        # ntfy.sh message size limit, in bytes
 COMPRESS_OVER = 1000   # characters
 LIMIT = int(os.environ.get("CHUNK", "2000"))
@@ -84,7 +85,7 @@ def main():
         if n > MAX_PIECES:
             sys.exit(f"{n} pieces, over the {MAX_PIECES}-piece limit: raise CHUNK or send in parts")
         for i, part in enumerate(parts, 1):
-            label = f"[{msg_id} {i}/{n}] ".encode() if n > 1 else b""
+            label = f"[{msg_id} {i}/{n}] ".encode() if n > 1 or LABEL_LIKE.match(part) else b""   # 1/1 label keeps literal label-like text intact
             lines.append(payload("ENC1", label + part, recipient))
     sys.stdout.write("\n".join(lines) + "\n")
 
