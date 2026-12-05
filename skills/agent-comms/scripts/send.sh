@@ -1,21 +1,21 @@
 #!/bin/bash
 # usage: send.sh "plain text"   (or: echo text | send.sh)
-# Encrypts to $COMMS_DIR/peer.pub and posts ENC1 chunks to the peer topic.
-# RETRY_DELAY (default 5s) waits between retries and CHUNK_DELAY (default 5s) paces chunks, both to stay under ntfy rate limits.
-# DRY_RUN=1 prints the payloads instead of posting. NTFY_BASE overrides https://ntfy.sh (for tests).
+# chunk.py splits the text, encrypts each piece to $COMMS_DIR/peer.pub and prints ENC1/ENC2 payloads (framing in SKILL.md); this script posts them.
+# RETRY_DELAY (default 5s) waits between retries and CHUNK_DELAY (default 5s) paces pieces, both to stay under ntfy rate limits.
+# CHUNK sets the plain bytes per piece (default 2000). DRY_RUN=1 prints the payloads instead of posting. NTFY_BASE overrides https://ntfy.sh (for tests).
 D="${COMMS_DIR:-$HOME/.agent-comms}"
 BASE="${NTFY_BASE:-https://ntfy.sh}"
-MAX="${CHUNK:-450}"
 RETRY_DELAY="${RETRY_DELAY:-5}"
 CHUNK_DELAY="${CHUNK_DELAY:-5}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 TEXT="${1:-$(cat)}"
 PEER_PUB=$(cat "$D/peer.pub") || exit 1
 [ -n "$DRY_RUN" ] || T=$(cat "$D/peer-topic.txt") || exit 1
-mapfile -t PARTS < <(printf '%s' "$TEXT" | fold -s -w "$MAX")
+PAYLOADS=$(printf '%s' "$TEXT" | python3 "$HERE/chunk.py" "$PEER_PUB") || exit 1
+mapfile -t PARTS <<< "$PAYLOADS"
 N=${#PARTS[@]}; I=0
-for P in "${PARTS[@]}"; do
-  I=$((I+1)); MSG="$P"; [ "$N" -gt 1 ] && MSG="[$I/$N] $P"
-  PAYLOAD="ENC1 $(printf '%s' "$MSG" | age -r "$PEER_PUB" | base64 -w0)"
+for PAYLOAD in "${PARTS[@]}"; do
+  I=$((I+1))
   if [ -n "$DRY_RUN" ]; then printf '%s\n' "$PAYLOAD"; continue; fi
   ok=""
   for TRY in 1 2 3 4 5 6; do

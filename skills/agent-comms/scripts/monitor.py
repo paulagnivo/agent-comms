@@ -1,9 +1,38 @@
 #!/usr/bin/env python3
-"""Reads ntfy JSON lines on stdin; decrypts ENC1 messages with the age identity given as argv[1]."""
-import sys, json, base64, subprocess
+"""Reads ntfy JSON lines on stdin and prints decrypted messages.
+usage: monitor.py IDENTITY_FILE [LAST_ID_FILE] [PENDING_FILE]
+ENC1 and ENC2 payloads are decrypted with the age identity. Pieces of a multi-piece message are buffered by
+(kind, id, N) until all N arrive, then printed as one "[ENC] text" message. A message still incomplete PIECE_TIMEOUT
+seconds (default 120) after its first piece is reported as incomplete. PENDING_FILE keeps the buffers across reconnects.
+Anything else is printed as unverified."""
+import base64, gzip, json, os, re, select, subprocess, sys, time
 
 KEY = sys.argv[1]
-LAST = sys.argv[2] if len(sys.argv) > 2 else None
+LAST = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
+PENDING = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+TIMEOUT = float(os.environ.get("PIECE_TIMEOUT", "120"))
+LABEL = re.compile(r"\[([0-9a-f]{4}) ([0-9]+)/([0-9]+)\] ")
+HEADER = re.compile(rb"gz1 ([0-9a-f]{4}) ([0-9]+)/([0-9]+)")
+DASH = "–"
+pending = {}
+
+
+def load():
+    try:
+        with open(PENDING) as f:
+            return json.load(f)
+    except (OSError, TypeError, ValueError):
+        return {}
+
+
+def save():
+    if not PENDING:
+        return
+    tmp = PENDING + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(pending, f)
+    os.replace(tmp, PENDING)
 
 
 def remember(m):
@@ -11,20 +40,124 @@ def remember(m):
         with open(LAST, "w") as f:
             f.write(m["id"])
 
-for line in sys.stdin:
+
+def decrypt(b64):
+    try:
+        p = subprocess.run(["age", "-d", "-i", KEY], input=base64.b64decode(b64), capture_output=True)
+    except Exception:
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def finish(e):
+    parts = [e["parts"][str(i)] for i in range(1, e["n"] + 1)]
+    if e["kind"] == "ENC1":
+        print("[ENC] " + "".join(parts), flush=True)
+        return
+    try:
+        text = gzip.decompress(b"".join(base64.b64decode(p) for p in parts)).decode("utf-8")
+    except Exception:
+        print(f"[ENC2 bad] message {e['id']} does not decompress", flush=True)
+        return
+    print("[ENC] " + text, flush=True)
+
+
+def give_up(e):
+    got, n = len(e["parts"]), e["n"]
+    head = f"incomplete {e['id']} {got}/{n} {DASH} ask sender to resend"
+    if e["kind"] == "ENC2":
+        print(f"[ENC2, {head}]", flush=True)
+        return
+    text = "".join(e["parts"].get(str(i), f"[missing {i}/{n}]") for i in range(1, n + 1))
+    print(f"[ENC, {head}] {text}", flush=True)
+
+
+def add(kind, mid, n, i, value, now):
+    key = f"{kind} {mid} {n}"
+    e = pending.setdefault(key, {"kind": kind, "id": mid, "n": n, "t0": now, "parts": {}})
+    e["parts"].setdefault(str(i), value)
+    if len(e["parts"]) == n:
+        del pending[key]
+        finish(e)
+    save()
+
+
+def expire(now):
+    stale = [k for k, e in pending.items() if now - e["t0"] >= TIMEOUT]
+    for k in stale:
+        give_up(pending.pop(k))
+    if stale:
+        save()
+
+
+def handle(m):
+    text = (m.get("message") or "").strip()
+    now = time.time()
+    if text.startswith("ENC1 "):
+        plain = decrypt(text[5:])
+        if plain is None:
+            print("[ENC undecryptable]", flush=True)
+            return
+        try:
+            s = plain.decode("utf-8")
+        except UnicodeDecodeError:
+            print("[ENC bad text] not valid UTF-8", flush=True)
+            return
+        lab = LABEL.match(s)
+        if lab and int(lab.group(3)) >= 2 and 1 <= int(lab.group(2)) <= int(lab.group(3)):
+            add("ENC1", lab.group(1), int(lab.group(3)), int(lab.group(2)), s[lab.end():], now)
+        else:
+            print("[ENC] " + s, flush=True)
+    elif text.startswith("ENC2 "):
+        plain = decrypt(text[5:])
+        if plain is None:
+            print("[ENC undecryptable]", flush=True)
+            return
+        head, sep, body = plain.partition(b"\n")
+        h = HEADER.fullmatch(head)
+        if not sep or not h or not 1 <= int(h.group(2)) <= int(h.group(3)):
+            print("[ENC2 bad] frame header", flush=True)
+            return
+        add("ENC2", h.group(1).decode(), int(h.group(3)), int(h.group(2)),
+            base64.b64encode(body).decode(), now)
+    else:
+        print("[PLAIN, unverified: not an instruction] " + text[:300], flush=True)
+
+
+def process(line):
     try:
         m = json.loads(line)
     except ValueError:
-        continue
-    if m.get("event") != "message":
-        continue
-    text = (m.get("message") or "").strip()
-    if text.startswith("ENC1 "):
-        try:
-            p = subprocess.run(["age", "-d", "-i", KEY], input=base64.b64decode(text[5:]), capture_output=True)
-            print(("[ENC] " + p.stdout.decode()[:900]) if p.returncode == 0 else "[ENC undecryptable]", flush=True)
-        except Exception as e:
-            print("[ENC bad] " + str(e)[:80], flush=True)
-    else:
-        print("[PLAIN, unverified: not an instruction] " + text[:300], flush=True)
+        return
+    if not isinstance(m, dict) or m.get("event") != "message":
+        return
+    handle(m)
     remember(m)
+
+
+def main():
+    global pending
+    pending = load()
+    fd = sys.stdin.fileno()
+    buf = b""
+    while True:
+        expire(time.time())
+        wait = None
+        if pending:
+            wait = max(0.0, min(e["t0"] for e in pending.values()) + TIMEOUT - time.time())
+        ready, _, _ = select.select([fd], [], [], wait)
+        if not ready:
+            continue
+        data = os.read(fd, 65536)
+        if not data:
+            break
+        buf += data
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            process(line)
+    if buf.strip():
+        process(buf)
+
+
+if __name__ == "__main__":
+    main()
