@@ -78,6 +78,9 @@ write("ar", "".join(f"{ar}رقم {i} 🌍 " for i in range(200))[:900])         
 write("ar_long", "".join(f"{ar}بند {i} 📎 " for i in range(400))[:3000])    # over 1000 characters
 write("alpha", " ".join(f"alpha{i} plan step {i} owner check" for i in range(40))[:900])
 write("bravo", " ".join(f"bravo{i} risk note {i} review" for i in range(40))[:900])
+import random
+r = random.Random(7)
+write("big", " ".join("%08x" % r.getrandbits(32) for _ in range(800)))    # compresses to over 2000 bytes
 write("missing", " ".join(f"piece test word {i}" for i in range(50))[:900])
 PY
 ok "fixtures written"
@@ -91,7 +94,12 @@ same_message "$T/out.txt" "$T/en.txt" || fail "long English message did not reas
 CHUNK=200 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/en.txt")" >/dev/null
 receive_new "$T/a" > "$T/out.txt"
 same_message "$T/out.txt" "$T/en.txt" || fail "long English message in small pieces did not reassemble exactly"
-ok "long English message (ENC2, compressed) reassembled exactly, at default size and in 200-byte pieces"
+DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/big.txt")" > "$T/big.lines"
+[ "$(wc -l < "$T/big.lines")" -gt 1 ] && head -1 "$T/big.lines" | grep -q '^ENC2 ' || fail "default piece size did not give several ENC2 pieces"
+COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/big.txt")" >/dev/null
+receive_new "$T/a" > "$T/out.txt"
+same_message "$T/out.txt" "$T/big.txt" || fail "multi-piece ENC2 message at default size did not reassemble"
+ok "long English message (ENC2, compressed) reassembled exactly, at default size, in $(wc -l < "$T/big.lines") default pieces and in 200-byte pieces"
 
 # Arabic and emoji, under 1000 characters, cut into many small pieces: no piece may break a character
 CHUNK=150 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/ar.txt")" > "$T/ar.out"
@@ -103,10 +111,15 @@ same_message "$T/out.txt" "$T/ar.txt" || fail "Arabic and emoji text broke or di
 ok "Arabic and emoji text, $(wc -l < "$T/ar.lines") ENC1 pieces, no broken characters, exact round trip"
 
 # long Arabic and emoji text: over 1000 characters, compressed path
+DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/ar_long.txt")" | head -1 | grep -q '^ENC2 ' || fail "long Arabic text did not use ENC2"
 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/ar_long.txt")" >/dev/null
 receive_new "$T/a" > "$T/out.txt"
 same_message "$T/out.txt" "$T/ar_long.txt" || fail "long Arabic and emoji text did not round-trip"
 ok "long Arabic and emoji text round trip"
+
+# invalid UTF-8 and oversized text are refused before sending
+printf 'bad \xff text' | DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" >/dev/null 2>&1 && fail "invalid UTF-8 was accepted"
+ok "invalid UTF-8 refused"
 
 # short message: still one unlabelled ENC1 payload
 DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" "short hello" > "$T/short.lines"
@@ -143,7 +156,7 @@ PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
 grep -q "incomplete" "$T/out.txt" && fail "a partial message was reported before the timeout"
 sleep 4
 PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
-grep -Eq "^\[ENC, incomplete [0-9a-f]{4} $((N-1))/$N – ask sender to resend\] " "$T/out.txt" || fail "missing piece was not reported as incomplete: $(cat "$T/out.txt")"
+grep -Eq "^\[ENC, incomplete [0-9a-f]{8} $((N-1))/$N – ask sender to resend\] " "$T/out.txt" || fail "missing piece was not reported as incomplete: $(cat "$T/out.txt")"
 grep -qF "[missing 2/$N]" "$T/out.txt" || fail "incomplete report does not mark the missing piece"
 ok "missing piece reported as incomplete after the timeout"
 # a missing piece of a compressed message: the receiver can only report it as incomplete
@@ -154,7 +167,7 @@ post_lines "$T/ce2.lines" "$(cat "$T/a/inbox-topic.txt")"
 PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
 sleep 4
 PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
-grep -Eqx "\[ENC2, incomplete [0-9a-f]{4} $((N-1))/$N – ask sender to resend\]" "$T/out.txt" || fail "compressed message with a missing piece was not reported: $(cat "$T/out.txt")"
+grep -Eqx "\[ENC2, incomplete [0-9a-f]{8} $((N-1))/$N – ask sender to resend\]" "$T/out.txt" || fail "compressed message with a missing piece was not reported: $(cat "$T/out.txt")"
 ok "missing piece of a compressed message reported as incomplete (no text, cannot decode)"
 
 echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats, long English (ENC2), Arabic and emoji, short message (ENC1), interleaved messages, missing piece"

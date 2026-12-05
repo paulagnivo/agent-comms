@@ -11,9 +11,11 @@ KEY = sys.argv[1]
 LAST = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
 PENDING = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
 TIMEOUT = float(os.environ.get("PIECE_TIMEOUT", "120"))
+MAX_PIECES = int(os.environ.get("MAX_PIECES", "600"))   # pieces per message
+MAX_PENDING = 50                                          # messages buffered at once
 MAX_TEXT = int(os.environ.get("MAX_TEXT", "1000000"))   # cap on a decompressed message, against gzip bombs
-LABEL = re.compile(r"\[([0-9a-f]{4}) ([0-9]+)/([0-9]+)\] ")
-HEADER = re.compile(rb"gz1 ([0-9a-f]{4}) ([0-9]+)/([0-9]+)")
+LABEL = re.compile(r"\[([0-9a-f]{8}) ([0-9]+)/([0-9]+)\] ")
+HEADER = re.compile(rb"gz1 ([0-9a-f]{8}) ([0-9]+)/([0-9]+)")
 DASH = "–"
 pending = {}
 
@@ -80,9 +82,17 @@ def give_up(e):
 
 def add(kind, mid, n, i, value, now):
     key = f"{kind} {mid} {n}"
+    if n > MAX_PIECES:
+        print(f"[ENC bad] message {mid} claims {n} pieces, over {MAX_PIECES}", flush=True)
+        return
+    if key not in pending and len(pending) >= MAX_PENDING:
+        print(f"[ENC bad] {MAX_PENDING} messages already waiting, piece of {mid} dropped", flush=True)
+        return
     e = pending.setdefault(key, {"kind": kind, "id": mid, "n": n, "t0": now, "parts": {}})
-    e["parts"].setdefault(str(i), value)
-    e["t0"] = now                                               # timeout counts from the latest piece, so slow senders are not cut off
+    if str(i) in e["parts"]:
+        return                                                  # duplicate piece: no new data, timeout not refreshed
+    e["parts"][str(i)] = value
+    e["t0"] = now                                               # timeout counts from the latest new piece, so slow senders are not cut off
     if len(e["parts"]) == n:
         del pending[key]
         finish(e)

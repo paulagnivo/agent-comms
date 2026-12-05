@@ -13,6 +13,8 @@ import base64, gzip, os, secrets, subprocess, sys
 NTFY_MAX = 4096        # ntfy.sh message size limit, in bytes
 COMPRESS_OVER = 1000   # characters
 LIMIT = int(os.environ.get("CHUNK", "2000"))
+MAX_TEXT = 1000000     # bytes; receivers refuse larger messages
+MAX_PIECES = 600       # receivers refuse more pieces
 
 
 def split(data, limit, utf8=True):
@@ -56,9 +58,15 @@ def main():
         sys.exit("CHUNK must be at least 16 bytes")
     recipient = sys.argv[1]
     data = sys.stdin.buffer.read()
-    msg_id = secrets.token_hex(2)                               # 4 hex characters, one per message
+    msg_id = secrets.token_hex(4)                               # 8 hex characters, one per message
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        sys.exit("text is not valid UTF-8: the receiver would drop it")
+    if len(data) > MAX_TEXT:
+        sys.exit(f"text is {len(data)} bytes, over the {MAX_TEXT}-byte limit: send it in parts")
     gz = None
-    if len(data.decode("utf-8", "replace")) > COMPRESS_OVER:
+    if len(data.decode("utf-8")) > COMPRESS_OVER:
         candidate = gzip.compress(data, compresslevel=9, mtime=0)
         if len(candidate) < len(data):
             gz = candidate
@@ -66,11 +74,15 @@ def main():
     if gz is not None:
         parts = split(gz, LIMIT, utf8=False)
         n = len(parts)
+        if n > MAX_PIECES:
+            sys.exit(f"{n} pieces, over the {MAX_PIECES}-piece limit: raise CHUNK or send in parts")
         for i, part in enumerate(parts, 1):
             lines.append(payload("ENC2", f"gz1 {msg_id} {i}/{n}\n".encode() + part, recipient))
     else:
         parts = split(data, LIMIT) or [b""]
         n = len(parts)
+        if n > MAX_PIECES:
+            sys.exit(f"{n} pieces, over the {MAX_PIECES}-piece limit: raise CHUNK or send in parts")
         for i, part in enumerate(parts, 1):
             label = f"[{msg_id} {i}/{n}] ".encode() if n > 1 else b""
             lines.append(payload("ENC1", label + part, recipient))
