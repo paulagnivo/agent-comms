@@ -171,10 +171,10 @@ ok "pieces replayed after a gap longer than the timeout still complete the messa
 
 # only one receiver per inbox
 H=$(printf '%s' "$(cat "$T/a/inbox-topic.txt")" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:12])')
-python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); time.sleep(3)' "$T/a/pending-$H.lock" &
+python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); time.sleep(3)' "$T/a/pending-$H.lock" & HOLDER=$!
 sleep 1
-receive_new "$T/a" >/dev/null 2>&1; [ $? = 3 ] || fail "a second receiver for the same inbox was not refused"
-wait
+rc=0; receive_new "$T/a" >/dev/null 2>&1 || rc=$?; [ "$rc" = 3 ] || fail "a second receiver for the same inbox was not refused"
+wait "$HOLDER"
 ok "a second receiver for the same inbox is refused"
 
 # a missing piece: after PIECE_TIMEOUT the receiver reports the message as incomplete, with what it has
