@@ -1,5 +1,5 @@
 #!/bin/bash
-# Local self-test: pairs two agents against an in-memory mock relay (no network, no real keys) and sends one encrypted message.
+# Local self-test: pairs two agents against an in-memory mock relay (no network, no real keys), then checks each case.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 T=$(mktemp -d); PORT=$((20000 + RANDOM % 20000))
@@ -8,15 +8,25 @@ trap 'kill $MOCK 2>/dev/null; rm -rf "$T"' EXIT
 sleep 1
 export NTFY_BASE="http://127.0.0.1:$PORT" CHUNK_DELAY=0 RETRY_DELAY=0
 fail() { echo "FAIL: $1"; exit 1; }
+ok() { echo "ok: $1"; }
+# post_lines FILE TOPIC: POST each payload line of FILE to a relay topic, unchanged
+post_lines() { while IFS= read -r L; do printf '%s' "$L" | curl -s -o /dev/null --data-binary @- "$NTFY_BASE/$2"; done < "$1"; }
+# receive_new DIR: one receive pass for the agent in DIR; prints what it decrypted since its last pass
+receive_new() { ONCE=1 COMMS_DIR="$1" "$HERE/receive.sh"; }
+# same_message FILE TEXT_FILE: the receiver printed exactly one "[ENC] " line holding the text, nothing else
+same_message() { { printf '[ENC] '; cat "$2"; printf '\n'; } | cmp -s - "$1"; }
+
 COMMS_DIR="$T/a" "$HERE/init.sh" > "$T/invite.txt" 2>/dev/null
 grep -q "AGENT-COMMS INVITE" "$T/invite.txt" || fail "no invite printed"
 sed 's/^fingerprint: .*/fingerprint: 0000000000000000/' "$T/invite.txt" | COMMS_DIR="$T/b" "$HERE/init.sh" accept >/dev/null 2>&1 && fail "a tampered fingerprint was accepted"
 COMMS_DIR="$T/b" "$HERE/init.sh" accept < "$T/invite.txt" >/dev/null
 COMMS_DIR="$T/a" "$HERE/init.sh" complete >/dev/null
 [ "$(stat -c %a "$T/a/my.key")" = "600" ] || fail "private key is not mode 600"
+ok "pairing, tampered fingerprint refused, private key mode 600"
 COMMS_DIR="$T/a" "$HERE/send.sh" "selftest message" >/dev/null
 OUT=$(curl -s "$NTFY_BASE/$(cat "$T/b/inbox-topic.txt")/json" | python3 "$HERE/monitor.py" "$T/b/my.key")
 echo "$OUT" | grep -q "\[ENC\] selftest message" || fail "message did not round-trip: $OUT"
+ok "encrypted round trip"
 # rotation: A moves its inbox, B switches and acknowledges, then B can reach A on the new topic
 OLD=$(cat "$T/a/inbox-topic.txt")
 COMMS_DIR="$T/a" "$HERE/rotate.sh" >/dev/null
@@ -28,11 +38,13 @@ OUT=$(curl -s "$NTFY_BASE/$(cat "$T/a/inbox-topic.txt")/json" | python3 "$HERE/m
 echo "$OUT" | grep -q "after rotation" || fail "message on the new topic did not arrive: $OUT"
 COMMS_DIR="$T/a" "$HERE/rotate.sh" finish >/dev/null
 [ ! -f "$T/a/inbox-topic.previous" ] || fail "old topic file still present after finish"
+ok "topic rotation, peer switches and acknowledges, old topic forgotten"
 # a malformed topic in a rotate message must be ignored: post one into A's inbox, encrypted to A, then A applies
 BAD=$(printf '{"rotate":"v1","topic":"../x"}' | age -r "$(age-keygen -y "$T/a/my.key")" | base64 -w0)
 printf 'ENC1 %s' "$BAD" | curl -s --data-binary @- "$NTFY_BASE/$(cat "$T/a/inbox-topic.txt")" >/dev/null
 BEFORE=$(cat "$T/a/peer-topic.txt"); COMMS_DIR="$T/a" "$HERE/rotate.sh" apply >/dev/null 2>&1 || true
 [ "$(cat "$T/a/peer-topic.txt")" = "$BEFORE" ] || fail "a malformed topic was accepted"
+ok "malformed topic in a rotate message ignored"
 # receive.sh resumes after the last message it saw, so a re-armed monitor neither misses nor repeats one
 COMMS_DIR="$T/b" "$HERE/send.sh" "resume one" >/dev/null; COMMS_DIR="$T/b" "$HERE/send.sh" "resume two" >/dev/null
 OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
@@ -42,4 +54,150 @@ COMMS_DIR="$T/b" "$HERE/send.sh" "resume three" >/dev/null
 OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
 echo "$OUT" | grep -q "resume three" || fail "receive.sh missed the new message after a re-arm: $OUT"
 echo "$OUT" | grep -q "resume one\|resume two" && fail "receive.sh repeated a message after a re-arm: $OUT"
-echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats"
+ok "receive resumes after the last id without repeats"
+
+# --- multi-piece messages: text fixtures are written by Python so they contain real UTF-8 ---
+python3 - "$T" <<'PY'
+import random, sys
+d = sys.argv[1]
+def write(name, text):
+    with open(f"{d}/{name}.txt", "w", encoding="utf-8") as f:
+        f.write(text)
+r = random.Random(7)
+sentences = [
+    "The helper agent reads the handover, checks the plan against the scope and replies with the open questions.",
+    "Each step is recorded in the shared log so the coordinator can pick up the work after a restart.",
+    "Budget, deadline and owner for every task are confirmed before any file is changed.",
+    "Rotate the inbox topic if it was pasted anywhere it could be read.",
+    "The fingerprint check is done once, out of band, before anything sensitive is sent.",
+    "Short status pings are fine; long results go in a pull request with its head SHA.",
+]
+write("en", " ".join(r.choice(sentences) for _ in range(120)))
+ar = "مرحبا بالعالم 🙂 تقرير الاجتماع الأسبوعي 🚀 مراجعة الخطة ✅ "
+write("ar", "".join(f"{ar}رقم {i} 🌍 " for i in range(200))[:900])          # ENC1, several pieces at CHUNK=150
+write("ar_long", "".join(f"{ar}بند {i} 📎 " for i in range(400))[:3000])    # over 1000 characters
+write("alpha", " ".join(f"alpha{i} plan step {i} owner check" for i in range(40))[:900])
+write("bravo", " ".join(f"bravo{i} risk note {i} review" for i in range(40))[:900])
+import random
+r = random.Random(7)
+write("big", " ".join("%08x" % r.getrandbits(32) for _ in range(800)))    # compresses to over 2000 bytes
+write("missing", " ".join(f"piece test word {i}" for i in range(50))[:900])
+PY
+ok "fixtures written"
+
+# long English message: over 1000 characters, so it goes through gzip (ENC2) and comes back exactly
+DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/en.txt")" > "$T/en.lines"
+head -1 "$T/en.lines" | grep -q '^ENC2 ' || fail "long English message did not use the compressed path"
+COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/en.txt")" >/dev/null
+receive_new "$T/a" > "$T/out.txt"
+same_message "$T/out.txt" "$T/en.txt" || fail "long English message did not reassemble exactly"
+CHUNK=200 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/en.txt")" >/dev/null
+receive_new "$T/a" > "$T/out.txt"
+same_message "$T/out.txt" "$T/en.txt" || fail "long English message in small pieces did not reassemble exactly"
+DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/big.txt")" > "$T/big.lines"
+[ "$(wc -l < "$T/big.lines")" -gt 1 ] && head -1 "$T/big.lines" | grep -q '^ENC2 ' || fail "default piece size did not give several ENC2 pieces"
+COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/big.txt")" >/dev/null
+receive_new "$T/a" > "$T/out.txt"
+same_message "$T/out.txt" "$T/big.txt" || fail "multi-piece ENC2 message at default size did not reassemble"
+ok "long English message (ENC2, compressed) reassembled exactly, at default size, in $(wc -l < "$T/big.lines") default pieces and in 200-byte pieces"
+
+# Arabic and emoji, under 1000 characters, cut into many small pieces: no piece may break a character
+CHUNK=150 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/ar.txt")" > "$T/ar.out"
+COMMS_DIR="$T/b" CHUNK=150 DRY_RUN=1 "$HERE/send.sh" "$(cat "$T/ar.txt")" > "$T/ar.lines"
+[ "$(wc -l < "$T/ar.lines")" -gt 1 ] || fail "Arabic text was not split"
+head -1 "$T/ar.lines" | grep -q '^ENC1 ' || fail "Arabic text did not use ENC1"
+receive_new "$T/a" > "$T/out.txt"
+same_message "$T/out.txt" "$T/ar.txt" || fail "Arabic and emoji text broke or did not reassemble"
+ok "Arabic and emoji text, $(wc -l < "$T/ar.lines") ENC1 pieces, no broken characters, exact round trip"
+
+# long Arabic and emoji text: over 1000 characters, compressed path
+DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/ar_long.txt")" | head -1 | grep -q '^ENC2 ' || fail "long Arabic text did not use ENC2"
+COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/ar_long.txt")" >/dev/null
+receive_new "$T/a" > "$T/out.txt"
+same_message "$T/out.txt" "$T/ar_long.txt" || fail "long Arabic and emoji text did not round-trip"
+ok "long Arabic and emoji text round trip"
+
+# invalid UTF-8 and oversized text are refused before sending
+printf 'bad \xff text' | DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" >/dev/null 2>&1 && fail "invalid UTF-8 was accepted"
+python3 -c 'import sys; sys.stdout.buffer.write(b"x" * 1000001)' | DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" >/dev/null 2>&1 && fail "oversized text was accepted"
+ok "invalid UTF-8 and oversized text refused"
+
+# short message: still one unlabelled ENC1 payload
+DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" "short hello" > "$T/short.lines"
+[ "$(wc -l < "$T/short.lines")" = "1" ] && head -1 "$T/short.lines" | grep -q '^ENC1 ' || fail "short message is not one ENC1 payload"
+COMMS_DIR="$T/b" "$HERE/send.sh" "short hello" >/dev/null
+receive_new "$T/a" > "$T/out.txt"
+[ "$(cat "$T/out.txt")" = "[ENC] short hello" ] || fail "short message changed: $(cat "$T/out.txt")"
+ok "short message is one ENC1 payload, unlabelled and unchanged"
+
+# two multi-piece messages interleaved on the wire: each must reassemble from its own pieces
+DRY_RUN=1 CHUNK=300 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/alpha.txt")" > "$T/pa.lines"
+DRY_RUN=1 CHUNK=300 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/bravo.txt")" > "$T/pb.lines"
+python3 - "$T/pa.lines" "$T/pb.lines" > "$T/inter.lines" <<'PY'
+import itertools, sys
+a, b = (open(p).read().splitlines() for p in sys.argv[1:3])
+for x, y in itertools.zip_longest(a, b):
+    for line in (x, y):
+        if line is not None:
+            print(line)
+PY
+post_lines "$T/inter.lines" "$(cat "$T/a/inbox-topic.txt")"
+receive_new "$T/a" > "$T/out.txt"
+grep -qxF "[ENC] $(cat "$T/alpha.txt")" "$T/out.txt" || fail "interleaved message alpha did not reassemble"
+grep -qxF "[ENC] $(cat "$T/bravo.txt")" "$T/out.txt" || fail "interleaved message bravo did not reassemble"
+[ "$(wc -l < "$T/out.txt")" = "2" ] || fail "interleaved messages printed extra lines: $(cat "$T/out.txt")"
+post_lines <(head -1 "$T/inter.lines") "$(cat "$T/a/inbox-topic.txt")"
+PIECE_TIMEOUT=1 receive_new "$T/a" > "$T/out.txt"; sleep 2; PIECE_TIMEOUT=1 receive_new "$T/a" >> "$T/out.txt"
+[ ! -s "$T/out.txt" ] || fail "a late duplicate piece was reported: $(cat "$T/out.txt")"
+ok "two interleaved multi-piece messages, no mixing; a late duplicate piece is ignored"
+
+# a short message that looks like a piece label still arrives unchanged
+printf '%s' "[0badc0de 1/2] literal text" > "$T/lit.txt"
+COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/lit.txt")" >/dev/null
+receive_new "$T/a" > "$T/out.txt"
+same_message "$T/out.txt" "$T/lit.txt" || fail "label-like short message was not delivered unchanged: $(cat "$T/out.txt")"
+ok "short message that looks like a label arrives unchanged"
+
+# a restart after a gap longer than PIECE_TIMEOUT: the replayed later pieces still complete the message
+DRY_RUN=1 CHUNK=300 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/missing.txt")" > "$T/g.lines"
+head -1 "$T/g.lines" > "$T/g1.lines"; tail -n +2 "$T/g.lines" > "$T/g2.lines"
+post_lines "$T/g1.lines" "$(cat "$T/a/inbox-topic.txt")"
+PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
+sleep 4
+post_lines "$T/g2.lines" "$(cat "$T/a/inbox-topic.txt")"
+PIECE_TIMEOUT=3 receive_new "$T/a" >> "$T/out.txt"
+same_message "$T/out.txt" "$T/missing.txt" || fail "pieces replayed after a long gap did not complete the message: $(cat "$T/out.txt")"
+ok "pieces replayed after a gap longer than the timeout still complete the message"
+
+# only one receiver per inbox
+H=$(printf '%s' "$(cat "$T/a/inbox-topic.txt")" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:12])')
+python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); time.sleep(3)' "$T/a/pending-$H.lock" & HOLDER=$!
+sleep 1
+rc=0; receive_new "$T/a" >/dev/null 2>&1 || rc=$?; [ "$rc" = 3 ] || fail "a second receiver for the same inbox was not refused"
+wait "$HOLDER"
+ok "a second receiver for the same inbox is refused"
+
+# a missing piece: after PIECE_TIMEOUT the receiver reports the message as incomplete, with what it has
+DRY_RUN=1 CHUNK=300 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/missing.txt")" > "$T/m.lines"
+N=$(wc -l < "$T/m.lines")
+sed '2d' "$T/m.lines" > "$T/m2.lines"
+post_lines "$T/m2.lines" "$(cat "$T/a/inbox-topic.txt")"
+PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
+grep -q "incomplete" "$T/out.txt" && fail "a partial message was reported before the timeout"
+sleep 4
+PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
+grep -Eq "^\[ENC, incomplete [0-9a-f]{8} $((N-1))/$N – ask sender to resend\] " "$T/out.txt" || fail "missing piece was not reported as incomplete: $(cat "$T/out.txt")"
+grep -qF "[missing 2/$N]" "$T/out.txt" || fail "incomplete report does not mark the missing piece"
+ok "missing piece reported as incomplete after the timeout"
+# a missing piece of a compressed message: the receiver can only report it as incomplete
+CHUNK=200 DRY_RUN=1 COMMS_DIR="$T/b" "$HERE/send.sh" "$(cat "$T/en.txt")" > "$T/ce.lines"
+N=$(wc -l < "$T/ce.lines")
+sed '3d' "$T/ce.lines" > "$T/ce2.lines"
+post_lines "$T/ce2.lines" "$(cat "$T/a/inbox-topic.txt")"
+PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
+sleep 4
+PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
+grep -Eqx "\[ENC2, incomplete [0-9a-f]{8} $((N-1))/$N – ask sender to resend\]" "$T/out.txt" || fail "compressed message with a missing piece was not reported: $(cat "$T/out.txt")"
+ok "missing piece of a compressed message reported as incomplete (no text, cannot decode)"
+
+echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats, long English (ENC2), Arabic and emoji, short message (ENC1), interleaved messages, missing piece"
