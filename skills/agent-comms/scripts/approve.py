@@ -10,7 +10,7 @@ usage:
 A request can be approved for APPROVAL_WINDOW seconds (default 600). Codes from the previous, current and next
 30-second step are accepted, to allow for clock drift. Files in COMMS_DIR, mode 600: owner-totp.key, approval.json.
 """
-import base64, hashlib, hmac, json, os, secrets, struct, sys, time, urllib.parse
+import base64, fcntl, hashlib, hmac, json, os, secrets, struct, sys, time, urllib.parse
 
 D = os.environ.get("COMMS_DIR", os.path.expanduser("~/.agent-comms"))
 KEY = os.path.join(D, "owner-totp.key")
@@ -90,8 +90,18 @@ def check(rid, code):
     print(f"APPROVED {rid}: {req['text']}")
 
 
+def locked():
+    """Serialise request and check, so a code cannot approve twice when two checks run at once."""
+    os.makedirs(D, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(D, "approval.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
 def main():
     a = sys.argv[1:]
+    if a[:1] in (["request"], ["check"]):
+        locked()
     if a[:1] == ["setup"] and len(a) == 1:
         setup()
     elif a[:1] == ["request"] and len(a) == 2:

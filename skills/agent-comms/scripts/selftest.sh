@@ -209,13 +209,14 @@ RID=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "deploy v0.3.0 to main" | sed 
 [ -n "$RID" ] || fail "approval request printed no id"
 COMMS_DIR="$T/b" "$HERE/approve.py" check "$RID" 000000 >/dev/null 2>&1 && [ "$(code_now)" != 000000 ] && fail "a wrong code was accepted"
 COMMS_DIR="$T/b" "$HERE/approve.py" check ffff "$(code_now)" >/dev/null 2>&1 && [ "$RID" != ffff ] && fail "a code for another request id was accepted"
-COMMS_DIR="$T/b" "$HERE/approve.py" check "$RID" "$(code_now)" | grep -q "^APPROVED $RID: deploy v0.3.0 to main" || fail "a valid code was refused"
+C1=$(code_now)
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$RID" "$C1" | grep -q "^APPROVED $RID: deploy v0.3.0 to main" || fail "a valid code was refused"
 R2=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "second action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
-COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$(code_now)" >/dev/null 2>&1 && fail "a used code was accepted again"
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$C1" >/dev/null 2>&1 && fail "a used code was accepted again"
 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$(code_now 1)" >/dev/null || fail "the next step's code was refused"
 R3=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "late action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
 sleep 2
-APPROVAL_WINDOW=1 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R3" "$(code_now 2)" >/dev/null 2>&1 && fail "an expired request was approved"
+APPROVAL_WINDOW=1 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R3" "$(code_now 1)" 2>&1 | grep -q "expired" || fail "an expired request was not refused as expired"
 ok "owner approval: valid code accepted once, wrong code, wrong id, reused code and expired request refused, secret mode 600"
 
 echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats, long English (ENC2), Arabic and emoji, short message (ENC1), interleaved messages, missing piece, owner approval"
