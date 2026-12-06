@@ -200,4 +200,36 @@ PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
 grep -Eqx "\[ENC2, incomplete [0-9a-f]{8} $((N-1))/$N – ask sender to resend\]" "$T/out.txt" || fail "compressed message with a missing piece was not reported: $(cat "$T/out.txt")"
 ok "missing piece of a compressed message reported as incomplete (no text, cannot decode)"
 
-echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats, long English (ENC2), Arabic and emoji, short message (ENC1), interleaved messages, missing piece"
+# owner approval with an authenticator code (TOTP), checked by the acting agent
+code_now() { python3 -B -c 'import importlib.util,sys,time; s=importlib.util.spec_from_file_location("a",sys.argv[1]); a=importlib.util.module_from_spec(s); s.loader.exec_module(a); print(a.totp(open(sys.argv[2]).read().strip(), int(time.time()//30)+int(sys.argv[3])))' "$HERE/approve.py" "$T/b/owner-totp.key" "${1:-0}"; }
+COMMS_DIR="$T/b" "$HERE/approve.py" setup | grep -q '^otpauth://totp/' || fail "approval setup printed no otpauth link"
+[ "$(stat -c %a "$T/b/owner-totp.key" 2>/dev/null || stat -f %Lp "$T/b/owner-totp.key")" = 600 ] || fail "owner-totp.key is not mode 600"
+COMMS_DIR="$T/b" "$HERE/approve.py" setup >/dev/null 2>&1 && fail "approval setup replaced an existing secret"
+RID=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "deploy v0.3.0 to main" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+[ -n "$RID" ] || fail "approval request printed no id"
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$RID" 000000 >/dev/null 2>&1 && [ "$(code_now)" != 000000 ] && fail "a wrong code was accepted"
+COMMS_DIR="$T/b" "$HERE/approve.py" check ffff "$(code_now)" >/dev/null 2>&1 && [ "$RID" != ffff ] && fail "a code for another request id was accepted"
+C1=$(code_now)
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$RID" "$C1" | grep -q "^APPROVED $RID: deploy v0.3.0 to main" || fail "a valid code was refused"
+R2=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "second action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$C1" >/dev/null 2>&1 && fail "a used code was accepted again"
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$(code_now 1)" >/dev/null || fail "the next step's code was refused"
+R3=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "late action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+sleep 2
+APPROVAL_WINDOW=1 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R3" "$(code_now 1)" 2>&1 | grep -q "expired" || fail "an expired request was not refused as expired"
+# fresh state, same key: a code from the step before the request opened must not approve it
+mkdir -p "$T/c" && cp "$T/b/owner-totp.key" "$T/c/"
+R4=$(COMMS_DIR="$T/c" "$HERE/approve.py" request "fresh action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+OLD=$(python3 -B -c 'import importlib.util,json,sys; s=importlib.util.spec_from_file_location("a",sys.argv[1]); a=importlib.util.module_from_spec(s); s.loader.exec_module(a); print(a.totp(open(sys.argv[2]).read().strip(), int(json.load(open(sys.argv[3]))["open"]["t"]//30)-1))' "$HERE/approve.py" "$T/c/owner-totp.key" "$T/c/approval.json")
+COMMS_DIR="$T/c" "$HERE/approve.py" check "$R4" "$OLD" >/dev/null 2>&1 && fail "a code from before the request opened was accepted"
+R5=$(APPROVAL_TRIES=2 COMMS_DIR="$T/c" "$HERE/approve.py" request "guarded action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+for w in 1 2; do APPROVAL_TRIES=2 COMMS_DIR="$T/c" "$HERE/approve.py" check "$R5" 000000 >/dev/null 2>&1 || true; done
+APPROVAL_TRIES=2 COMMS_DIR="$T/c" "$HERE/approve.py" check "$R5" "$(code_now)" 2>&1 | grep -q "is not the open request" || fail "a request stayed open after too many wrong codes"
+echo '{broken' > "$T/c/approval.json"
+COMMS_DIR="$T/c" "$HERE/approve.py" request "after damage" 2>&1 | grep -q "unreadable" || fail "a damaged approval.json was silently replaced"
+R6=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "before new key" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+FORCE=1 COMMS_DIR="$T/b" "$HERE/approve.py" setup >/dev/null
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$R6" "$(code_now)" 2>&1 | grep -q "is not the open request" || fail "a request survived a key replacement"
+ok "owner approval: valid code accepted once, wrong code, wrong id, reused code, code from before the request, guessing, expired request, damaged state and requests from before a new key refused, secret mode 600"
+
+echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats, long English (ENC2), Arabic and emoji, short message (ENC1), interleaved messages, missing piece, owner approval"

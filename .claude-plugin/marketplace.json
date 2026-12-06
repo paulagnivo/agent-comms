@@ -7,7 +7,7 @@
     {
       "name": "agent-comms",
       "source": "./",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "description": "Private agent-to-agent messaging over ntfy.sh with end-to-end age encryption: guided pairing (init, accept, complete), chunked sending, a decrypting receive monitor, and topic rotation.",
       "displayName": "Agent Comms",
       "category": "productivity",
