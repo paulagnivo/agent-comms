@@ -217,6 +217,14 @@ COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$(code_now 1)" >/dev/null || fa
 R3=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "late action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
 sleep 2
 APPROVAL_WINDOW=1 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R3" "$(code_now 1)" 2>&1 | grep -q "expired" || fail "an expired request was not refused as expired"
-ok "owner approval: valid code accepted once, wrong code, wrong id, reused code and expired request refused, secret mode 600"
+# fresh state, same key: a code from the step before the request opened must not approve it
+mkdir -p "$T/c" && cp "$T/b/owner-totp.key" "$T/c/"
+R4=$(COMMS_DIR="$T/c" "$HERE/approve.py" request "fresh action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+OLD=$(python3 -B -c 'import importlib.util,json,sys; s=importlib.util.spec_from_file_location("a",sys.argv[1]); a=importlib.util.module_from_spec(s); s.loader.exec_module(a); print(a.totp(open(sys.argv[2]).read().strip(), int(json.load(open(sys.argv[3]))["open"]["t"]//30)-1))' "$HERE/approve.py" "$T/c/owner-totp.key" "$T/c/approval.json")
+COMMS_DIR="$T/c" "$HERE/approve.py" check "$R4" "$OLD" >/dev/null 2>&1 && fail "a code from before the request opened was accepted"
+R5=$(APPROVAL_TRIES=2 COMMS_DIR="$T/c" "$HERE/approve.py" request "guarded action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+for w in 1 2; do APPROVAL_TRIES=2 COMMS_DIR="$T/c" "$HERE/approve.py" check "$R5" 000000 >/dev/null 2>&1 || true; done
+APPROVAL_TRIES=2 COMMS_DIR="$T/c" "$HERE/approve.py" check "$R5" "$(code_now)" 2>&1 | grep -q "is not the open request" || fail "a request stayed open after too many wrong codes"
+ok "owner approval: valid code accepted once, wrong code, wrong id, reused code, code from before the request, guessing and expired request refused, secret mode 600"
 
 echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats, long English (ENC2), Arabic and emoji, short message (ENC1), interleaved messages, missing piece, owner approval"

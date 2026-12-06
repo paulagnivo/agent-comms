@@ -8,7 +8,9 @@ usage:
   approve.py check ID CODE    exit 0 if CODE approves open request ID, else exit 1 with the reason; a code works once
 
 A request can be approved for APPROVAL_WINDOW seconds (default 600). Codes from the previous, current and next
-30-second step are accepted, to allow for clock drift. Files in COMMS_DIR, mode 600: owner-totp.key, approval.json.
+30-second step are accepted, to allow for clock drift, but never a code from a step that ended before the request
+opened (a code shown in the step during which the request opened counts). After APPROVAL_TRIES wrong codes
+(default 5) the request is closed. Files in COMMS_DIR, mode 600: owner-totp.key, approval.json.
 """
 import base64, fcntl, hashlib, hmac, json, os, secrets, struct, sys, time, urllib.parse
 
@@ -16,6 +18,7 @@ D = os.environ.get("COMMS_DIR", os.path.expanduser("~/.agent-comms"))
 KEY = os.path.join(D, "owner-totp.key")
 STATE = os.path.join(D, "approval.json")
 WINDOW = int(os.environ.get("APPROVAL_WINDOW", "600"))
+TRIES = int(os.environ.get("APPROVAL_TRIES", "5"))
 STEP = 30
 
 
@@ -79,8 +82,14 @@ def check(rid, code):
         sys.exit(f"refused: request {rid} expired; open a new one")
     code = code.replace(" ", "")
     step = int(now // STEP)
-    match = next((c for c in (step - 1, step, step + 1) if hmac.compare_digest(totp(secret, c), code)), None)
+    first = int(req["t"] // STEP)  # no code from a step that ended before the request opened
+    match = next((c for c in (step - 1, step, step + 1) if c >= first and hmac.compare_digest(totp(secret, c), code)), None)
     if match is None:
+        req["fails"] = req.get("fails", 0) + 1
+        if req["fails"] >= TRIES:
+            st.pop("open", None); write_private(STATE, json.dumps(st))
+            sys.exit(f"refused: wrong code; {TRIES} wrong codes, request {rid} closed; open a new one")
+        write_private(STATE, json.dumps(st))
         sys.exit("refused: wrong code")
     if match <= st.get("last_step", -1):
         sys.exit("refused: this code was already used")
@@ -91,7 +100,7 @@ def check(rid, code):
 
 
 def locked():
-    """Serialise request and check, so a code cannot approve twice when two checks run at once."""
+    """Serialise setup, request and check: one key per setup, and a code cannot approve twice when two checks run at once."""
     os.makedirs(D, mode=0o700, exist_ok=True)
     fd = os.open(os.path.join(D, "approval.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
@@ -100,7 +109,7 @@ def locked():
 
 def main():
     a = sys.argv[1:]
-    if a[:1] in (["request"], ["check"]):
+    if a[:1] in (["setup"], ["request"], ["check"]):
         locked()
     if a[:1] == ["setup"] and len(a) == 1:
         setup()
