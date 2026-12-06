@@ -225,6 +225,11 @@ COMMS_DIR="$T/c" "$HERE/approve.py" check "$R4" "$OLD" >/dev/null 2>&1 && fail "
 R5=$(APPROVAL_TRIES=2 COMMS_DIR="$T/c" "$HERE/approve.py" request "guarded action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
 for w in 1 2; do APPROVAL_TRIES=2 COMMS_DIR="$T/c" "$HERE/approve.py" check "$R5" 000000 >/dev/null 2>&1 || true; done
 APPROVAL_TRIES=2 COMMS_DIR="$T/c" "$HERE/approve.py" check "$R5" "$(code_now)" 2>&1 | grep -q "is not the open request" || fail "a request stayed open after too many wrong codes"
-ok "owner approval: valid code accepted once, wrong code, wrong id, reused code, code from before the request, guessing and expired request refused, secret mode 600"
+echo '{broken' > "$T/c/approval.json"
+COMMS_DIR="$T/c" "$HERE/approve.py" request "after damage" 2>&1 | grep -q "unreadable" || fail "a damaged approval.json was silently replaced"
+R6=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "before new key" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+FORCE=1 COMMS_DIR="$T/b" "$HERE/approve.py" setup >/dev/null
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$R6" "$(code_now)" 2>&1 | grep -q "is not the open request" || fail "a request survived a key replacement"
+ok "owner approval: valid code accepted once, wrong code, wrong id, reused code, code from before the request, guessing, expired request, damaged state and requests from before a new key refused, secret mode 600"
 
 echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats, long English (ENC2), Arabic and emoji, short message (ENC1), interleaved messages, missing piece, owner approval"

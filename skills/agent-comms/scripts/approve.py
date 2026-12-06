@@ -37,11 +37,17 @@ def totp(secret_b32, counter):
 
 
 def load_state():
+    """A missing file is a fresh start; an unreadable or malformed one is refused, so the used-code marker is never lost."""
+    if not os.path.exists(STATE):
+        return {}
     try:
         with open(STATE) as f:
-            return json.load(f)
+            st = json.load(f)
+        if isinstance(st, dict):
+            return st
     except (OSError, ValueError):
-        return {}
+        pass
+    sys.exit(f"refused: {STATE} is unreadable; check it, or delete it and wait two minutes before the next request")
 
 
 def setup():
@@ -50,6 +56,8 @@ def setup():
         sys.exit("owner-totp.key already exists; FORCE=1 replaces it (the owner must then re-add it to the authenticator)")
     secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
     write_private(KEY, secret + "\n")
+    if os.path.exists(STATE):  # a new key cancels any request opened under the old one
+        st = load_state(); st.pop("open", None); write_private(STATE, json.dumps(st))
     label = urllib.parse.quote(os.environ.get("APPROVAL_LABEL", "agent-comms"))
     print("Add this to the owner's authenticator (show it to the owner only, never send it through another agent):")
     print(f"otpauth://totp/{label}?secret={secret}&issuer={label}&algorithm=SHA1&digits=6&period={STEP}")
