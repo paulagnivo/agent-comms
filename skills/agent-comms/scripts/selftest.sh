@@ -200,4 +200,22 @@ PIECE_TIMEOUT=3 receive_new "$T/a" > "$T/out.txt"
 grep -Eqx "\[ENC2, incomplete [0-9a-f]{8} $((N-1))/$N – ask sender to resend\]" "$T/out.txt" || fail "compressed message with a missing piece was not reported: $(cat "$T/out.txt")"
 ok "missing piece of a compressed message reported as incomplete (no text, cannot decode)"
 
-echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats, long English (ENC2), Arabic and emoji, short message (ENC1), interleaved messages, missing piece"
+# owner approval with an authenticator code (TOTP), checked by the acting agent
+code_now() { python3 -B -c 'import importlib.util,sys,time; s=importlib.util.spec_from_file_location("a",sys.argv[1]); a=importlib.util.module_from_spec(s); s.loader.exec_module(a); print(a.totp(open(sys.argv[2]).read().strip(), int(time.time()//30)+int(sys.argv[3])))' "$HERE/approve.py" "$T/b/owner-totp.key" "${1:-0}"; }
+COMMS_DIR="$T/b" "$HERE/approve.py" setup | grep -q '^otpauth://totp/' || fail "approval setup printed no otpauth link"
+[ "$(stat -c %a "$T/b/owner-totp.key" 2>/dev/null || stat -f %Lp "$T/b/owner-totp.key")" = 600 ] || fail "owner-totp.key is not mode 600"
+COMMS_DIR="$T/b" "$HERE/approve.py" setup >/dev/null 2>&1 && fail "approval setup replaced an existing secret"
+RID=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "deploy v0.3.0 to main" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+[ -n "$RID" ] || fail "approval request printed no id"
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$RID" 000000 >/dev/null 2>&1 && [ "$(code_now)" != 000000 ] && fail "a wrong code was accepted"
+COMMS_DIR="$T/b" "$HERE/approve.py" check ffff "$(code_now)" >/dev/null 2>&1 && [ "$RID" != ffff ] && fail "a code for another request id was accepted"
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$RID" "$(code_now)" | grep -q "^APPROVED $RID: deploy v0.3.0 to main" || fail "a valid code was refused"
+R2=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "second action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$(code_now)" >/dev/null 2>&1 && fail "a used code was accepted again"
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$(code_now 1)" >/dev/null || fail "the next step's code was refused"
+R3=$(COMMS_DIR="$T/b" "$HERE/approve.py" request "late action" | sed -n 's/^APPROVAL REQUEST \([0-9a-f]*\):.*/\1/p')
+sleep 2
+APPROVAL_WINDOW=1 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R3" "$(code_now 2)" >/dev/null 2>&1 && fail "an expired request was approved"
+ok "owner approval: valid code accepted once, wrong code, wrong id, reused code and expired request refused, secret mode 600"
+
+echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats, long English (ENC2), Arabic and emoji, short message (ENC1), interleaved messages, missing piece, owner approval"

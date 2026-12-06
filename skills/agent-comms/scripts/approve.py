@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Owner approval with an authenticator code (TOTP, RFC 6238), checked by the agent that acts (B).
+The secret lives only in B's COMMS_DIR and the owner's authenticator app; the relaying agent (A) never sees it.
+
+usage:
+  approve.py setup            create the secret (once) and print the otpauth link for the owner to add to an authenticator
+  approve.py request "TEXT"   open an approval request (replaces any open one) and print the line to send to the owner via A
+  approve.py check ID CODE    exit 0 if CODE approves open request ID, else exit 1 with the reason; a code works once
+
+A request can be approved for APPROVAL_WINDOW seconds (default 600). Codes from the previous, current and next
+30-second step are accepted, to allow for clock drift. Files in COMMS_DIR, mode 600: owner-totp.key, approval.json.
+"""
+import base64, hashlib, hmac, json, os, secrets, struct, sys, time, urllib.parse
+
+D = os.environ.get("COMMS_DIR", os.path.expanduser("~/.agent-comms"))
+KEY = os.path.join(D, "owner-totp.key")
+STATE = os.path.join(D, "approval.json")
+WINDOW = int(os.environ.get("APPROVAL_WINDOW", "600"))
+STEP = 30
+
+
+def write_private(path, text):
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(path + ".tmp", path)
+
+
+def totp(secret_b32, counter):
+    key = base64.b32decode(secret_b32 + "=" * (-len(secret_b32) % 8))
+    mac = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    o = mac[-1] & 0x0F
+    return "%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def setup():
+    os.makedirs(D, mode=0o700, exist_ok=True)
+    if os.path.exists(KEY) and not os.environ.get("FORCE"):
+        sys.exit("owner-totp.key already exists; FORCE=1 replaces it (the owner must then re-add it to the authenticator)")
+    secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+    write_private(KEY, secret + "\n")
+    label = urllib.parse.quote(os.environ.get("APPROVAL_LABEL", "agent-comms"))
+    print("Add this to the owner's authenticator (show it to the owner only, never send it through another agent):")
+    print(f"otpauth://totp/{label}?secret={secret}&issuer={label}&algorithm=SHA1&digits=6&period={STEP}")
+    print(f"Manual entry key: {secret}")
+
+
+def request(text):
+    text = " ".join(text.split())
+    if not text:
+        sys.exit("request text is empty")
+    rid = secrets.token_hex(2)
+    st = load_state()
+    st["open"] = {"id": rid, "text": text, "t": time.time()}
+    write_private(STATE, json.dumps(st))
+    print(f"APPROVAL REQUEST {rid}: {text} – reply with: approve {rid} <authenticator code>")
+
+
+def check(rid, code):
+    try:
+        secret = open(KEY).read().strip()
+    except OSError:
+        sys.exit("no owner-totp.key: run approve.py setup first")
+    st = load_state()
+    req = st.get("open")
+    if not req or req["id"] != rid:
+        sys.exit(f"refused: {rid} is not the open request")
+    now = time.time()
+    if now - req["t"] > WINDOW:
+        st.pop("open", None); write_private(STATE, json.dumps(st))
+        sys.exit(f"refused: request {rid} expired; open a new one")
+    code = code.replace(" ", "")
+    step = int(now // STEP)
+    match = next((c for c in (step - 1, step, step + 1) if hmac.compare_digest(totp(secret, c), code)), None)
+    if match is None:
+        sys.exit("refused: wrong code")
+    if match <= st.get("last_step", -1):
+        sys.exit("refused: this code was already used")
+    st["last_step"] = match
+    st.pop("open", None)
+    write_private(STATE, json.dumps(st))
+    print(f"APPROVED {rid}: {req['text']}")
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["setup"] and len(a) == 1:
+        setup()
+    elif a[:1] == ["request"] and len(a) == 2:
+        request(a[1])
+    elif a[:1] == ["check"] and len(a) == 3:
+        check(a[1], a[2])
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()
