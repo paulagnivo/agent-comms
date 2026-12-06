@@ -1,0 +1,61 @@
+// Storage: Upstash Redis over its REST API (KV_REST_API_URL / KV_REST_API_TOKEN, set by the Vercel Marketplace
+// integration). Without them, an in-memory map, for local tests only.
+const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+
+const mem = new Map(); // key -> {v, exp}
+function memGet(k) {
+  const e = mem.get(k);
+  if (!e) return null;
+  if (e.exp && e.exp < Date.now()) { mem.delete(k); return null; }
+  return e.v;
+}
+
+async function redis(cmd) {
+  const r = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(cmd) });
+  if (!r.ok) throw new Error(`store error ${r.status}`);
+  return (await r.json()).result;
+}
+
+export const usingMemory = !url || !token;
+if (usingMemory && process.env.VERCEL) throw new Error("KV_REST_API_URL and KV_REST_API_TOKEN must be set");
+
+/** Set key to a JSON value for ttl seconds. With nx, only if the key is absent; returns true if it was set. */
+export async function put(key, value, ttl, { nx = false } = {}) {
+  const v = JSON.stringify(value);
+  if (usingMemory) {
+    if (nx && memGet(key) !== null) return false;
+    mem.set(key, { v, exp: Date.now() + ttl * 1000 });
+    return true;
+  }
+  const cmd = ["SET", key, v, "EX", String(ttl)];
+  if (nx) cmd.push("NX");
+  return (await redis(cmd)) === "OK";
+}
+
+export async function get(key) {
+  const v = usingMemory ? memGet(key) : await redis(["GET", key]);
+  return v == null ? null : JSON.parse(v);
+}
+
+export async function incr(key, ttl) {
+  if (usingMemory) {
+    const n = (Number(memGet(key)) || 0) + 1;
+    mem.set(key, { v: String(n), exp: Date.now() + ttl * 1000 });
+    return n;
+  }
+  const n = await redis(["INCR", key]);
+  await redis(["EXPIRE", key, String(ttl)]);
+  return n;
+}
+
+/** All keys with a prefix (pending requests are few, so SCAN-free KEYS is fine). */
+export async function keys(prefix) {
+  if (usingMemory) return [...mem.keys()].filter((k) => k.startsWith(prefix) && memGet(k) !== null);
+  return await redis(["KEYS", `${prefix}*`]);
+}
+
+export async function del(key) {
+  if (usingMemory) mem.delete(key);
+  else await redis(["DEL", key]);
+}

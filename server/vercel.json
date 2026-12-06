@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/mcp/:token", "destination": "/api/mcp?token=:token" },
+    { "source": "/setup/:token", "destination": "/api/setup?token=:token" }
+  ]
+}

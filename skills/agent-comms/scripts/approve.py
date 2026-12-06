@@ -36,28 +36,40 @@ def totp(secret_b32, counter):
     return "%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
 
 
+def valid_state(st):
+    if not isinstance(st, dict) or not isinstance(st.get("last_step", 0), int):
+        return False
+    o = st.get("open")
+    return o is None or (isinstance(o, dict) and isinstance(o.get("id"), str) and isinstance(o.get("text"), str)
+                         and isinstance(o.get("t"), (int, float)) and isinstance(o.get("fails", 0), int))
+
+
 def load_state():
-    """A missing file is a fresh start; an unreadable or malformed one is refused, so the used-code marker is never lost."""
+    """setup writes the state with the key. A missing state next to an existing key means it was lost: every code that
+    may still be valid then counts as used, so a code already spent cannot pass again. A damaged state is refused."""
     if not os.path.exists(STATE):
-        return {}
+        return {"last_step": int(time.time() // STEP) + 1}
     try:
         with open(STATE) as f:
             st = json.load(f)
-        if isinstance(st, dict):
+        if valid_state(st):
+            st.setdefault("last_step", int(time.time() // STEP) + 1)  # marker lost (or a 0.3.0 state): same rule
             return st
     except (OSError, ValueError):
         pass
-    sys.exit(f"refused: {STATE} is unreadable; check it, or delete it and wait two minutes before the next request")
+    sys.exit(f"refused: {STATE} is damaged; check it, or delete it (codes that may still be valid then count as used)")
 
 
 def setup():
     os.makedirs(D, mode=0o700, exist_ok=True)
     if os.path.exists(KEY) and not os.environ.get("FORCE"):
         sys.exit("owner-totp.key already exists; FORCE=1 replaces it (the owner must then re-add it to the authenticator)")
+    if os.path.exists(STATE):
+        load_state()  # refuse a damaged state before touching the key, so the owner's authenticator keeps working
     secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+    # A new key starts a new code history and cancels any request opened under the old key.
+    write_private(STATE, json.dumps({"last_step": -1}))
     write_private(KEY, secret + "\n")
-    if os.path.exists(STATE):  # a new key cancels any request opened under the old one
-        st = load_state(); st.pop("open", None); write_private(STATE, json.dumps(st))
     label = urllib.parse.quote(os.environ.get("APPROVAL_LABEL", "agent-comms"))
     print("Add this to the owner's authenticator (show it to the owner only, never send it through another agent):")
     print(f"otpauth://totp/{label}?secret={secret}&issuer={label}&algorithm=SHA1&digits=6&period={STEP}")
@@ -99,7 +111,7 @@ def check(rid, code):
             sys.exit(f"refused: wrong code; {TRIES} wrong codes, request {rid} closed; open a new one")
         write_private(STATE, json.dumps(st))
         sys.exit("refused: wrong code")
-    if match <= st.get("last_step", -1):
+    if match <= st["last_step"]:
         sys.exit("refused: this code was already used")
     st["last_step"] = match
     st.pop("open", None)
