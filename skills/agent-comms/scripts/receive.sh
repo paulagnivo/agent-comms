@@ -15,19 +15,21 @@ LAST="$D/last-$H"
 umask 077; exec 9>"$D/pending-$H.lock"
 python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || { echo "receive.sh is already running for this inbox" >&2; exit 3; }
 while true; do
-  # an id ntfy no longer holds returns nothing, so near the end of its cache resume from the time instead
-  S=$(python3 -c '
+  # after the saved id while ntfy holds it; near the end of its cache, from the saved time instead (an id ntfy no longer
+  # holds returns nothing), skipping what that second already gave (RESUME_AFTER, see monitor.py)
+  R=$(python3 -c '
 import os, sys, time
 try:
     mid, t = open(sys.argv[1]).read().split(); t = int(t)
 except (OSError, ValueError):
     try:
-        print(int(os.path.getmtime(sys.argv[3])))   # last-id from before 0.4.0: its topic is unknown, so only its time is used
+        print(int(os.path.getmtime(sys.argv[3])))   # last-id from before 0.4.0: topic unknown, so only its time (a repeat beats a miss)
     except OSError:
         pass
     sys.exit()
-print(mid if mid.isalnum() and time.time() - t < int(sys.argv[2]) - 600 else t)' "$LAST" "${NTFY_CACHE:-43200}" "$D/last-id")
-  curl -sN "$BASE/$T/json?since=${S:-${SINCE:-1m}}" | python3 -u "$(dirname "$0")/monitor.py" "$D/my.key" "$LAST" "$D/pending-$H.json"
+print(mid if mid.isalnum() and time.time() - t < int(sys.argv[2]) - 600 else f"{t} {mid} {t}")' "$LAST" "${NTFY_CACHE:-43200}" "$D/last-id")
+  S=${R%% *}; A=""; [ "$S" != "$R" ] && A=${R#* }
+  curl -sN "$BASE/$T/json?since=${S:-${SINCE:-1m}}" | RESUME_AFTER="$A" python3 -u "$(dirname "$0")/monitor.py" "$D/my.key" "$LAST" "$D/pending-$H.json"
   [ -n "${ONCE:-}" ] && exit 0
   sleep "${RECONNECT_DELAY:-3}"
 done

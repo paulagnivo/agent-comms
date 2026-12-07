@@ -59,8 +59,17 @@ ok "receive resumes after the last id without repeats"
 # once ntfy no longer holds the saved id, receive.sh resumes from the saved time instead of getting nothing
 echo "id999 $(($(date +%s) - 50000))" > "$LASTF"
 COMMS_DIR="$T/b" "$HERE/send.sh" "after the cache" >/dev/null
-OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+OUT=$(NTFY_CACHE=43200 ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
 echo "$OUT" | grep -q "after the cache" || fail "receive.sh missed a message after its saved id expired: $OUT"
+# resuming from the time repeats nothing from that second (NTFY_CACHE=600: always from the time), and misses nothing after
+COMMS_DIR="$T/b" "$HERE/send.sh" "same second" >/dev/null
+OUT=$(NTFY_CACHE=600 ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+echo "$OUT" | grep -q "same second" || fail "receive.sh missed a message when resuming from the time: $OUT"
+echo "$OUT" | grep -q "after the cache" && fail "receive.sh repeated a message when resuming from the time: $OUT"
+COMMS_DIR="$T/b" "$HERE/send.sh" "later still" >/dev/null
+OUT=$(NTFY_CACHE=600 ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+echo "$OUT" | grep -q "later still" || fail "receive.sh missed a message when resuming from the time: $OUT"
+echo "$OUT" | grep -q "after the cache\|same second" && fail "receive.sh repeated a message when resuming from the time: $OUT"
 # the saved id belongs to its topic: after a rotation the new inbox starts on its own and the old id is not used
 OLD=$(cat "$T/a/inbox-topic.txt"); COMMS_DIR="$T/a" "$HERE/rotate.sh" >/dev/null
 COMMS_DIR="$T/b" "$HERE/rotate.sh" apply >/dev/null; COMMS_DIR="$T/a" "$HERE/rotate.sh" finish >/dev/null

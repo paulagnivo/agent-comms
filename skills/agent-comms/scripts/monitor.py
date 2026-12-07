@@ -5,7 +5,7 @@ ENC1 and ENC2 payloads are decrypted with the age identity. Pieces of a multi-pi
 (kind, id, N) until all N arrive, then printed as one "[ENC] text" message. A message with no new piece for PIECE_TIMEOUT
 seconds (default 120) is reported as incomplete. PENDING_FILE keeps the buffers across reconnects.
 Anything else is printed as unverified."""
-import base64, json, os, re, select, subprocess, sys, time, zlib
+import base64, json, math, os, re, select, subprocess, sys, time, zlib
 
 KEY = sys.argv[1]
 LAST = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
@@ -50,7 +50,7 @@ def remember(m):
         t = m.get("time")
         tmp = f"{LAST}.{os.getpid()}.tmp"
         with open(tmp, "w") as f:
-            f.write(f"{m['id']} {int(t) if isinstance(t, (int, float)) else int(time.time())}")
+            f.write(f"{m['id']} {int(t) if type(t) in (int, float) and math.isfinite(t) and t > 0 else int(time.time())}")
         os.replace(tmp, LAST)
 
 
@@ -166,13 +166,26 @@ def handle(m):
         print("[PLAIN, unverified: not an instruction] " + text[:300], flush=True)
 
 
+# Set by receive.sh when it resumes from a time ("<id> <time>"): ntfy then replays from the start of that second, so
+# messages of that second up to and including the saved id were already seen; later ones were not.
+_after = os.environ.get("RESUME_AFTER", "").split()
+RESUME_ID, RESUME_T = (_after[0], int(_after[1])) if len(_after) == 2 and _after[1].isdigit() else (None, None)
+
+
 def process(line):
+    global RESUME_ID
     try:
         m = json.loads(line)
     except ValueError:
         return
     if not isinstance(m, dict) or m.get("event") != "message":
         return
+    if RESUME_ID:
+        if m.get("time") == RESUME_T:
+            if m.get("id") == RESUME_ID:
+                RESUME_ID = None  # the last one seen: everything after it is new
+            return
+        RESUME_ID = None  # a later second: the saved message is not in the replay
     handle(m)
     remember(m)
 
