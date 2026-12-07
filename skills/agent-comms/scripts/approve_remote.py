@@ -75,7 +75,7 @@ def state():
     o, u = st.get("open"), st.get("used")
     ok = isinstance(o, dict) and isinstance(u, dict) and all(num(v) for v in u.values()) and all(
         isinstance(r, dict) and isinstance(r.get("text"), str) and isinstance(r.get("nonce"), str) and num(r.get("t"))
-        and (r.get("code_id") is None or isinstance(r["code_id"], str)) and type(r.get("seen", 0)) is int for r in o.values())
+        and (r.get("code_id") is None or isinstance(r["code_id"], str)) and type(r.get("seen", 0)) is int and isinstance(r.get("key", ""), str) for r in o.values())
     if not ok:
         sys.exit(f"refused: {STATE} is damaged; check it, or delete it (its open requests are then forgotten)")
     return st
@@ -125,6 +125,17 @@ def seal(k, plain):
     iv = secrets.token_bytes(16)
     ct = bytes(a ^ b for a, b in zip(plain, _stream(ke, iv, len(plain))))
     return b64u(iv + ct + hmac.new(km, iv + ct, hashlib.sha256).digest())
+
+
+def unseal(k, box):
+    raw = unb64u(box)
+    if len(raw) < 48:
+        raise ValueError("short box")
+    iv, ct, tag = raw[:16], raw[16:-32], raw[-32:]
+    ke, km = _keys(k)
+    if not hmac.compare_digest(hmac.new(km, iv + ct, hashlib.sha256).digest(), tag):
+        raise ValueError("box does not verify")
+    return json.loads(bytes(a ^ b for a, b in zip(ct, _stream(ke, iv, len(ct)))))
 
 
 def challenge(agent, text, nonce):
@@ -347,7 +358,7 @@ def request(text):
         if code_id:
             for o in st["open"].values():
                 o["code_id"] = None  # approve.py's request for it was just replaced
-        st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "code_id": code_id, "seen": 0}
+        st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "code_id": code_id, "seen": 0, "key": b64u(k)}
         st["open"] = {i: o for i, o in st["open"].items() if time.time() - o["t"] < 2 * REQUEST_TTL}
         write_private(STATE, json.dumps(st))
     link = f"{c['url']}/a/{rid}#{b64u(k)}"
@@ -368,15 +379,25 @@ def check(rid, quiet=False):
     d = http("GET", c["url"] + "/api/answer?" + urllib.parse.urlencode({"id": rid})) or {"answers": [], "open": False}
     answers = d.get("answers") if isinstance(d.get("answers"), list) else []
     approved = any(isinstance(a, dict) and a.get("decision") == "approved" and _safe_verify(a.get("assertion"), c, mine) for a in answers)
+    closed = False
     if not approved and mine.get("code_id"):
         # Codes go to approve.py once each, in order: it checks the code, keeps each code single-use and closes the
         # request after too many wrong ones.
         for n, a in enumerate(answers):
-            if n < mine.get("seen", 0) or not isinstance(a, dict) or a.get("decision") != "approved" or "code" not in a:
+            if n < mine.get("seen", 0) or not isinstance(a, dict) or a.get("decision") != "approved" or "sealed" not in a:
                 continue
-            r = approve_py("check", mine["code_id"], str(a["code"]))
+            try:
+                code = str(unseal(unb64u(mine["key"]), a["sealed"]).get("code", ""))
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue  # not sealed with this request's key: junk, and it costs the owner no try
+            if not re.fullmatch(r"[0-9]{6}", code):
+                continue
+            r = approve_py("check", mine["code_id"], code)
             if r.returncode == 0:
                 approved = True
+                break
+            if "closed" in r.stderr or "expired" in r.stderr:
+                closed = True
                 break
         with locked():
             st = state()
@@ -385,6 +406,8 @@ def check(rid, quiet=False):
                 write_private(STATE, json.dumps(st))
     denied = any(isinstance(a, dict) and a.get("decision") == "denied" for a in answers)
     expired = not d.get("open") or time.time() - mine["t"] > REQUEST_TTL
+    if closed and not mine_has_passkey(c):
+        denied = True  # too many wrong codes, and no passkey to approve with: this request is over
     if not (approved or denied or expired):
         if not quiet:
             print(f"PENDING {rid}")
@@ -401,10 +424,14 @@ def check(rid, quiet=False):
         print(f"APPROVED {rid}: {mine['text']}")
         return 0
     if denied:
-        print(f"DENIED {rid}: {mine['text']}")
+        print(f"DENIED {rid}: {mine['text']}" + (" (too many wrong codes)" if closed else ""))
     else:
         print(f"EXPIRED {rid}: the owner did not approve in time")
     return 1
+
+
+def mine_has_passkey(c):
+    return bool(c.get("passkeys"))
 
 
 def _safe_verify(a, c, mine):

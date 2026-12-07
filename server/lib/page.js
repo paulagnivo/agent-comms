@@ -20,7 +20,12 @@ const openBox=async(k,box)=>{const b=u2b(box),iv=b.slice(0,16),ct=b.slice(16,-32
   const want=await mac(km,cat(iv,ct));if(want.length!==tag.length||want.some((x,i)=>x!==tag[i]))throw new Error('This link is damaged.');
   const out=new Uint8Array(ct.length);for(let i=0;i*32<ct.length;i++){const ctr=new Uint8Array(4);new DataView(ctr.buffer).setUint32(0,i);
     const s=await mac(ke,cat(iv,ctr));for(let j=0;j<32&&i*32+j<ct.length;j++)out[i*32+j]=ct[i*32+j]^s[j]}
-  return JSON.parse(new TextDecoder().decode(out))};`;
+  return JSON.parse(new TextDecoder().decode(out))};
+const sealBox=async(k,obj)=>{const pt=te.encode(JSON.stringify(obj)),iv=crypto.getRandomValues(new Uint8Array(16));
+  const ke=await mac(k,te.encode('agent-comms-box-v1 enc')),km=await mac(k,te.encode('agent-comms-box-v1 mac'));
+  const ct=new Uint8Array(pt.length);for(let i=0;i*32<pt.length;i++){const ctr=new Uint8Array(4);new DataView(ctr.buffer).setUint32(0,i);
+    const s=await mac(ke,cat(iv,ctr));for(let j=0;j<32&&i*32+j<pt.length;j++)ct[i*32+j]=pt[i*32+j]^s[j]}
+  return b2u(cat(iv,ct,await mac(km,cat(iv,ct))))};`;
 
 export function page({ title, host, body, script = "", status = 200 }) {
   const nonce = randomBytes(16).toString("base64");

@@ -51,7 +51,8 @@ const challengeOf = (p) => u64(sha(["agent-comms-approval-v2", p.agent, sha(p.te
 async function openLink(link) {
   const u = new URL(link), id = u.pathname.split("/").pop();
   const r = await (await fetch(`${base}/api/request?id=${id}`)).json();
-  return { id, box: r.box, p: openBox(Buffer.from(u.hash.slice(1), "base64url"), r.box) };
+  const key = Buffer.from(u.hash.slice(1), "base64url");
+  return { id, key, box: r.box, p: openBox(key, r.box) };
 }
 
 // ---- a simulated passkey ----
@@ -175,20 +176,37 @@ try {
     const msg = x.out.split("FOR THE OWNER (send this to A, word for word):\n")[1];
     assert.match(msg, /^helper-b asks for your approval – open the link to see its exact words and approve: http\S+\/a\/[0-9a-f]{32}#[A-Za-z0-9_-]{43}\n$/);
     assert.ok(!/in this chat/.test(x.out));
-    const { p } = await openLink(x.link);
+    const { p, key } = await openLink(x.link);
     assert.equal(p.totp, true);
-    const answer = (code) => postJson(`${base}/api/answer?id=${x.id}`, { decision: "approved", code });
-    assert.equal((await answer("12345")).status, 400);
+    const answer = (code, k = key, id = x.id) => postJson(`${base}/api/answer?id=${id}`, { decision: "approved", sealed: sealBox(k, { code }) });
+    assert.equal((await postJson(`${base}/api/answer?id=${x.id}`, { decision: "approved", code: "123456" })).status, 400, "a bare code is refused");
     const good = await codeNow();
+    for (let i = 0; i < 6; i++) await answer(good === "000000" ? "111111" : "000000", randomBytes(32));
+    assert.equal((await b("check", x.id)).status, 3, "codes sealed with another key cost no tries");
     assert.equal((await answer(good === "000000" ? "111111" : "000000")).status, 200);
+    assert.ok(!JSON.stringify((await (await fetch(`${base}/api/answer?id=${x.id}`)).json())).includes(good), "the relay never holds the code in the clear");
     assert.equal((await b("check", x.id)).status, 3, "a wrong code approves nothing");
     assert.equal((await answer(good)).status, 200);
     const c = await b("check", x.id);
     assert.equal(c.status, 0, c.stdout + c.stderr);
     assert.match(c.stdout, /^APPROVED [0-9a-f]{32}: ship the release/);
     const y = await newRequest("second release");
-    assert.equal((await postJson(`${base}/api/answer?id=${y.id}`, { decision: "approved", code: good })).status, 200);
+    const yk = (await openLink(y.link)).key;
+    assert.equal((await answer(good, yk, y.id)).status, 200);
     assert.equal((await b("check", y.id)).status, 3, "a used code approves nothing");
+  });
+  await t("five wrong codes end a request that has no passkey to fall back on", async () => {
+    const d2 = mkdtempSync(join(tmpdir(), "approver2-"));
+    const run = (script, ...a) => new Promise((ok) => { const p = spawn("python3", ["-B", script, ...a], { env: { ...process.env, COMMS_DIR: d2 } }); let o = "", e = ""; p.stdout.on("data", (d) => (o += d)); p.stderr.on("data", (d) => (e += d)); p.on("close", (st) => ok({ st, o, e })); });
+    const A = new URL("../skills/agent-comms/scripts/approve.py", import.meta.url).pathname;
+    await run(B, "setup", base, "helper-c");
+    await run(A, "setup");
+    const out = (await run(B, "request", "codes only")).o;
+    const id = out.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1], k = Buffer.from(out.match(/#(\S+)/)[1], "base64url");
+    for (let i = 0; i < 5; i++) await postJson(`${base}/api/answer?id=${id}`, { decision: "approved", sealed: sealBox(k, { code: String(100000 + i) }) });
+    const c = await run(B, "check", id);
+    assert.equal(c.st, 1, c.o + c.e);
+    assert.match(c.o, /^DENIED .*too many wrong codes/);
   });
   console.log(`server test passed: ${ok} checks`);
 } finally {

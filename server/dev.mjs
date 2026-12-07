@@ -24,7 +24,7 @@ export function serve(port = 0) {
       res.end(String(e.message || e));
     }
   });
-  return new Promise((ok) => server.listen(port, "127.0.0.1", () => ok(server)));
+  return new Promise((ok, fail) => { server.once("error", fail); server.listen(port, "127.0.0.1", () => ok(server)); });
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) serve(Number(process.env.PORT || 3000)).then((s) => console.log(`on http://localhost:${s.address().port}`));

@@ -59,4 +59,4 @@ Each client address gets 60 calls an hour.
 
 ## Test
 
-`npm test` (or `node test.mjs`) runs the relay in memory against B's real client and a simulated passkey. It covers setup, the sealed box, wrong site, origin and passkey, no user verification, a fake page from A, codes through the relay, deny, expiry, and the answer cap.
+`npm test` (or `node test.mjs`) runs the relay in memory against B's real client and a simulated passkey. `npm run test:browser` runs the real pages in Chromium with a virtual passkey, if Playwright is installed. It covers setup, the sealed box, wrong site, origin and passkey, no user verification, a fake page from A, codes through the relay, deny, expiry, and the answer cap.

@@ -26,7 +26,7 @@ yes.onclick=async()=>{busy(true);say('');try{
 no.onclick=async()=>{busy(true);const r=await post('/api/answer?id='+id,{decision:'denied'});
   r.ok?done('Denied. '+p.agent+' will not do it.'):(say(r.error,true),busy(false))};
 cf.onsubmit=async e=>{e.preventDefault();const v=code.value.replace(/\\D/g,'');if(v.length!==6){say('The code is 6 digits.',true);return}
-  busy(true);say('');const r=await post('/api/answer?id='+id,{decision:'approved',code:v});
+  busy(true);say('');const r=await post('/api/answer?id='+id,{decision:'approved',sealed:await sealBox(u2b(key),{code:v})});
   r.ok?done('Code sent. '+p.agent+' checks it and goes ahead with exactly this if it is right.'):(say(r.error,true),busy(false))};`;
 
 export function GET(request) {
