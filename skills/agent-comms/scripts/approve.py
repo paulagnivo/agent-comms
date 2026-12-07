@@ -12,7 +12,7 @@ A request can be approved for APPROVAL_WINDOW seconds (default 600). Codes from 
 opened (a code shown in the step during which the request opened counts). After APPROVAL_TRIES wrong codes
 (default 5) the request is closed. Files in COMMS_DIR, mode 600: owner-totp.key, approval.json.
 """
-import base64, fcntl, hashlib, hmac, json, os, secrets, struct, sys, time, urllib.parse
+import base64, fcntl, math, hashlib, hmac, json, os, secrets, struct, sys, time, urllib.parse
 
 D = os.environ.get("COMMS_DIR", os.path.expanduser("~/.agent-comms"))
 KEY = os.path.join(D, "owner-totp.key")
@@ -36,12 +36,16 @@ def totp(secret_b32, counter):
     return "%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
 
 
+def is_int(v):
+    return type(v) is int  # not bool, which JSON true/false would give
+
+
 def valid_state(st):
-    if not isinstance(st, dict) or not isinstance(st.get("last_step", 0), int):
+    if not isinstance(st, dict) or not is_int(st.get("last_step", 0)):
         return False
     o = st.get("open")
     return o is None or (isinstance(o, dict) and isinstance(o.get("id"), str) and isinstance(o.get("text"), str)
-                         and isinstance(o.get("t"), (int, float)) and isinstance(o.get("fails", 0), int))
+                         and type(o.get("t")) in (int, float) and math.isfinite(o["t"]) and is_int(o.get("fails", 0)))
 
 
 def load_state():
@@ -67,9 +71,11 @@ def setup():
     if os.path.exists(STATE):
         load_state()  # refuse a damaged state before touching the key, so the owner's authenticator keeps working
     secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
-    # A new key starts a new code history and cancels any request opened under the old key.
-    write_private(STATE, json.dumps({"last_step": -1}))
+    # A new key starts a new code history and cancels any request opened under the old key. The key goes first: if
+    # resetting the state then fails, the old marker only refuses the new key's codes for a few steps, while the other
+    # order could leave the old key with a reset marker and accept its spent codes again.
     write_private(KEY, secret + "\n")
+    write_private(STATE, json.dumps({"last_step": -1}))
     label = urllib.parse.quote(os.environ.get("APPROVAL_LABEL", "agent-comms"))
     print("Add this to the owner's authenticator (show it to the owner only, never send it through another agent):")
     print(f"otpauth://totp/{label}?secret={secret}&issuer={label}&algorithm=SHA1&digits=6&period={STEP}")

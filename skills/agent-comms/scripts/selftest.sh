@@ -219,10 +219,11 @@ C1=$(code_now 0 "$T/b")
 COMMS_DIR="$T/b" "$HERE/approve.py" check "$RID" "$C1" | grep -q "^APPROVED $RID: deploy v0.4.0 to main" || fail "a valid code was refused"
 R2=$(req "$T/b" "second action")
 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$C1" >/dev/null 2>&1 && fail "a used code was accepted again"
+C_NEXT=$(code_now 1 "$T/b")   # taken before the state is lost, so a step boundary cannot make it newer than the marker
 rm "$T/b/approval.json"   # lost state: codes that may still be valid count as used
 R2=$(req "$T/b" "after lost state")
 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$C1" >/dev/null 2>&1 && fail "a used code passed again after the state was lost"
-COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$(code_now 1 "$T/b")" >/dev/null 2>&1 && fail "a code that may already have been used passed after the state was lost"
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$C_NEXT" >/dev/null 2>&1 && fail "a code that may already have been used passed after the state was lost"
 R3=$(req "$T/b" "late action")
 sleep 2
 APPROVAL_WINDOW=1 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R3" "$(code_now 1 "$T/b")" 2>&1 | grep -q "expired" || fail "an expired request was not refused as expired"
@@ -235,6 +236,9 @@ R5=$(APPROVAL_TRIES=2 req "$T/c" "guarded action")
 for w in 1 2; do APPROVAL_TRIES=2 COMMS_DIR="$T/c" "$HERE/approve.py" check "$R5" 000000 >/dev/null 2>&1 || true; done
 APPROVAL_TRIES=2 COMMS_DIR="$T/c" "$HERE/approve.py" check "$R5" "$(code_now 0 "$T/c")" 2>&1 | grep -q "is not the open request" || fail "a request stayed open after too many wrong codes"
 echo '{"last_step": "x"}' > "$T/c/approval.json"
+echo '{"last_step": false}' > "$T/c/approval.json.bool" && cp "$T/c/approval.json" "$T/c/approval.json.keep" && mv "$T/c/approval.json.bool" "$T/c/approval.json"
+COMMS_DIR="$T/c" "$HERE/approve.py" request "bool marker" 2>&1 | grep -q "damaged" || fail "a true/false step marker was not refused"
+mv "$T/c/approval.json.keep" "$T/c/approval.json"
 COMMS_DIR="$T/c" "$HERE/approve.py" request "after damage" 2>&1 | grep -q "damaged" || fail "a damaged approval.json was not refused"
 KEEP=$(cat "$T/c/owner-totp.key")
 FORCE=1 COMMS_DIR="$T/c" "$HERE/approve.py" setup >/dev/null 2>&1 && fail "setup went ahead over a damaged approval.json"

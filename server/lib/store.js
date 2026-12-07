@@ -49,6 +49,27 @@ export async function incr(key, ttl) {
   return n;
 }
 
+/** Append a JSON value to the list at key, atomically, keeping at most max entries. Returns the list's length after
+ *  the append, which is above max if the value was not kept. */
+export async function push(key, value, ttl, max) {
+  const v = JSON.stringify(value);
+  if (usingMemory) {
+    const list = memGet(key) || [];
+    list.push(v);
+    mem.set(key, { v: list.slice(0, max), exp: Date.now() + ttl * 1000 });
+    return list.length;
+  }
+  const n = await redis(["RPUSH", key, v]);
+  if (n > max) await redis(["LTRIM", key, "0", String(max - 1)]);
+  await redis(["EXPIRE", key, String(ttl)]);
+  return n;
+}
+
+export async function list(key) {
+  const l = usingMemory ? memGet(key) || [] : await redis(["LRANGE", key, "0", "-1"]);
+  return l.map((v) => JSON.parse(v));
+}
+
 export async function del(key) {
   if (usingMemory) mem.delete(key);
   else await redis(["DEL", key]);

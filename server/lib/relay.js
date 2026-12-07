@@ -6,10 +6,11 @@ import * as store from "./store.js";
 
 export const REQUEST_TTL = 3600; // seconds a request waits for the owner
 const ANSWER_TTL = 86400;
-const MAX_BOX = 12000;
+const MAX_BOX = 16000;
 const MAX_ANSWER = 4000;
 const MAX_ANSWERS = 10; // per request: the owner's own tries, and room for junk from whoever has the link
-const PER_HOUR = 60; // requests and answers per client address
+const WRITES_PER_HOUR = 60; // new requests and answers, per client address
+const READS_PER_HOUR = 3000; // polls and page loads, per client address: room for several agents polling every 5 s
 
 export class Refused extends Error {
   constructor(msg, status = 400) { super(msg); this.status = status; }
@@ -17,10 +18,11 @@ export class Refused extends Error {
 
 const isId = (id) => /^[0-9a-f]{32}$/.test(String(id));
 
-async function limit(request) {
+async function limit(request, kind = "w", max = WRITES_PER_HOUR) {
   const ip = (request.headers.get("x-real-ip") || request.headers.get("x-forwarded-for") || "local").split(",")[0].trim();
-  if ((await store.incr(`rate:${ip}:${Math.floor(Date.now() / 3600000)}`, 3600)) > PER_HOUR) throw new Refused("too many requests; try again later", 429);
+  if ((await store.incr(`rate:${kind}:${ip}:${Math.floor(Date.now() / 3600000)}`, 3600)) > max) throw new Refused("too many requests; try again later", 429);
 }
+export const limitReads = (request) => limit(request, "r", READS_PER_HOUR);
 
 async function body(request, max) {
   const raw = await request.text();
@@ -39,7 +41,8 @@ export async function createRequest(request) {
 }
 
 /** GET /api/request?id=: the sealed request, for the owner's page. */
-export async function getRequest(id) {
+export async function getRequest(id, request) {
+  if (request) await limitReads(request);
   const r = isId(id) ? await store.get(`req:${id}`) : null;
   if (!r) throw new Refused("no such request: it expired, or the link is wrong", 404);
   return r;
@@ -60,17 +63,16 @@ export async function addAnswer(request, id) {
     if (![cid, clientDataJSON, authenticatorData, signature].every((v) => typeof v === "string" && /^[A-Za-z0-9_-]+$/.test(v))) throw new Refused("bad assertion");
     a = { decision: "approved", assertion: { id: cid, clientDataJSON, authenticatorData, signature } };
   } else throw new Refused("unknown decision");
-  const list = (await store.get(`ans:${id}`)) || [];
-  if (list.length >= MAX_ANSWERS) throw new Refused("this request has had too many answers", 409);
-  list.push({ ...a, at: Math.floor(Date.now() / 1000) });
-  await store.put(`ans:${id}`, list, ANSWER_TTL);
-  return { stored: list.length };
+  const n = await store.push(`ans:${id}`, { ...a, at: Math.floor(Date.now() / 1000) }, ANSWER_TTL, MAX_ANSWERS);
+  if (n > MAX_ANSWERS) throw new Refused("this request has had too many answers", 409);
+  return { stored: n };
 }
 
 /** GET /api/answer?id=: the answers so far, and whether the request is still open. B checks them itself. */
-export async function getAnswers(id) {
+export async function getAnswers(id, request) {
+  await limitReads(request);
   if (!isId(id)) throw new Refused("bad id");
-  return { open: !!(await store.get(`req:${id}`)), answers: (await store.get(`ans:${id}`)) || [] };
+  return { open: !!(await store.get(`req:${id}`)), answers: await store.list(`ans:${id}`) };
 }
 
 export const json = (fn) => async (request) => {

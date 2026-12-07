@@ -7,7 +7,8 @@ export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", 
 // HMAC-SHA256 in counter mode with an HMAC-SHA256 tag, as approve_remote.py seals it.
 export const clientLib = `const b2u=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
 const u2b=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
-const post=async(url,body)=>{const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});return {ok:r.ok,...await r.json()}};
+const post=async(url,body)=>{try{const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  let j={};try{j=await r.json()}catch{}return {...j,ok:r.ok,error:j.error||(r.ok?'':'The relay answered '+r.status+'. Try again.')}}catch{return {ok:false,error:'No connection to the relay. Try again.'}}};
 const say=(t,bad)=>{const m=document.getElementById('msg');m.textContent=t;m.className=bad?'msg bad':'msg'};
 const te=new TextEncoder(),S=crypto.subtle;
 const sha=async b=>new Uint8Array(await S.digest('SHA-256',typeof b==='string'?te.encode(b):b));

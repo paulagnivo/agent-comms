@@ -3,14 +3,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-delete process.env.KV_REST_API_URL;
+for (const k of ["KV_REST_API_URL", "KV_REST_API_TOKEN", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "VERCEL"]) delete process.env[k]; // in-memory store only
 const dir = mkdtempSync(join(tmpdir(), "approver-"));
 const B = new URL("../skills/agent-comms/scripts/approve_remote.py", import.meta.url).pathname;
 const { serve } = await import("./dev.mjs");
+const store = await import("./lib/store.js");
 const server = await serve();
 const base = `http://localhost:${server.address().port}`;
 
@@ -70,7 +71,7 @@ const approve = (id, a) => postJson(`${base}/api/answer?id=${id}`, { decision: "
 let ok = 0;
 const t = async (name, fn) => { await fn(); ok++; console.log(`ok: ${name}`); };
 const newRequest = async (text) => {
-  const out = (await b("request", text)).stdout;
+  const rr = await b("request", text); const out = rr.stdout + rr.stderr;
   return { id: out.match(/APPROVAL REQUEST ([0-9a-f]{32})/)?.[1], link: out.match(/APPROVAL LINK for the owner: (\S+)/)?.[1], out };
 };
 
@@ -133,10 +134,32 @@ try {
     assert.equal((await postJson(`${base}/api/answer?id=${x.id}`, { decision: "denied" })).status, 200);
     assert.match((await b("check", x.id)).stdout, /^DENIED/);
   });
-  await t("an expired or unknown request: the relay says so and refuses answers", async () => {
-    const id = "0".repeat(32);
-    assert.equal((await fetch(`${base}/api/request?id=${id}`)).status, 404);
-    assert.equal((await postJson(`${base}/api/answer?id=${id}`, { decision: "denied" })).status, 404);
+  await t("an expired request: the page link stops working, answers are refused, B sees EXPIRED", async () => {
+    const x = await newRequest("expire me");
+    await store.del(`req:${x.id}`); // what the hour's TTL does
+    assert.equal((await fetch(`${base}/api/request?id=${x.id}`)).status, 404);
+    assert.equal((await postJson(`${base}/api/answer?id=${x.id}`, { decision: "denied" })).status, 404);
+    const c = await b("check", x.id);
+    assert.equal(c.status, 1, c.stdout + c.stderr);
+    assert.match(c.stdout, /^EXPIRED/);
+  });
+  await t("concurrent answers are all kept", async () => {
+    const x = await newRequest("busy");
+    const rs = await Promise.all([...Array(6)].map(() => postJson(`${base}/api/answer?id=${x.id}`, { decision: "approved", assertion: assertWith(stranger, "x") })));
+    assert.ok(rs.every((r) => r.status === 200));
+    assert.equal((await (await fetch(`${base}/api/answer?id=${x.id}`)).json()).answers.length, 6);
+  });
+  await t("Arabic and emoji near the length limit fit in a box", async () => {
+    const r = await b("request", "نشر الإصدار ✅ ".repeat(140).slice(0, 2000));
+    assert.equal(r.status, 0, r.stderr);
+  });
+  await t("a damaged state file is refused, not crashed on", async () => {
+    const f = join(dir, "approver-state.json"), keep = readFileSync(f, "utf8");
+    writeFileSync(f, JSON.stringify({ open: { x: { text: 1 } }, used: {} }));
+    const r = await b("request", "anything");
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /is damaged/);
+    writeFileSync(f, keep);
   });
   await t("ten answers at most per request", async () => {
     const x = await newRequest("guarded");

@@ -5,19 +5,24 @@ const routes = { "/api/request": "./api/request.js", "/api/answer": "./api/answe
 
 export function serve(port = 0) {
   const server = http.createServer(async (req, res) => {
-    const u = new URL(req.url, `http://${req.headers.host}`);
-    if (u.pathname === "/setup") u.pathname = "/api/setup";
-    const l = u.pathname.match(/^\/a\/([^/]+)$/);
-    if (l) { u.pathname = "/api/a"; u.searchParams.set("id", l[1]); }
-    const mod = routes[u.pathname] && (await import(routes[u.pathname]));
-    const fn = mod?.[req.method];
-    if (!fn) { res.writeHead(404).end(); return; }
-    const chunks = [];
-    for await (const c of req) chunks.push(c);
-    const body = ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks);
-    const r = await fn(new Request(u, { method: req.method, headers: req.headers, body }));
-    res.writeHead(r.status, Object.fromEntries(r.headers));
-    res.end(Buffer.from(await r.arrayBuffer()));
+    try {
+      const u = new URL(req.url, `http://${req.headers.host}`);
+      if (u.pathname === "/setup") u.pathname = "/api/setup";
+      const l = u.pathname.match(/^\/a\/([^/]+)$/);
+      if (l) { u.pathname = "/api/a"; u.searchParams.set("id", l[1]); }
+      const mod = routes[u.pathname] && (await import(routes[u.pathname]));
+      const fn = mod?.[req.method];
+      if (!fn) { res.writeHead(404).end(); return; }
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks);
+      const r = await fn(new Request(u, { method: req.method, headers: req.headers, body }));
+      res.writeHead(r.status, Object.fromEntries(r.headers));
+      res.end(Buffer.from(await r.arrayBuffer()));
+    } catch (e) {
+      if (!res.headersSent) res.writeHead(400, { "content-type": "text/plain" });
+      res.end(String(e.message || e));
+    }
   });
   return new Promise((ok) => server.listen(port, "127.0.0.1", () => ok(server)));
 }

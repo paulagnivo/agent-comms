@@ -11,11 +11,11 @@ usage:
   approve_remote.py request "TEXT"      send a request; prints its id, its link, and the message for A to give the owner
   approve_remote.py check ID            exit 0 and print APPROVED if the owner's passkey approved ID, 1 if denied or
                                         expired, 3 if pending
-  approve_remote.py wait ID [SECS]      check every 5 seconds until decided or SECS (default 600) pass; exit 3 on timeout
+  approve_remote.py wait ID [SECS]      check every 5 seconds until decided or SECS (default 3600, as long as the relay keeps it) pass; exit 3 on timeout
 
 Files in COMMS_DIR, mode 600: approver.json (url, agent, passkeys), approver-state.json (open requests, used ids).
 """
-import base64, fcntl, hashlib, hmac, json, os, re, secrets, struct, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import base64, fcntl, hashlib, math, hmac, json, os, re, secrets, struct, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 D = os.environ.get("COMMS_DIR", os.path.expanduser("~/.agent-comms"))
 CONF = os.path.join(D, "approver.json")
@@ -59,12 +59,34 @@ def conf():
     c = load(CONF, None)
     if not c:
         sys.exit("no approver.json: run approve_remote.py setup URL AGENT first")
+    ok = isinstance(c.get("url"), str) and isinstance(c.get("agent"), str) and isinstance(c.get("passkeys", []), list) and all(
+        isinstance(p, dict) and isinstance(p.get("id"), str) and isinstance(p.get("key"), dict) for p in c.get("passkeys", []))
+    if not ok:
+        sys.exit(f"refused: {CONF} is damaged; check it, or run setup again with FORCE=1")
     return c
 
 
+def num(v):
+    return type(v) in (int, float) and math.isfinite(v)
+
+
+def state():
+    st = load(STATE, {"open": {}, "used": {}})
+    o, u = st.get("open"), st.get("used")
+    ok = isinstance(o, dict) and isinstance(u, dict) and all(num(v) for v in u.values()) and all(
+        isinstance(r, dict) and isinstance(r.get("text"), str) and isinstance(r.get("nonce"), str) and num(r.get("t"))
+        and (r.get("code_id") is None or isinstance(r["code_id"], str)) and type(r.get("seen", 0)) is int for r in o.values())
+    if not ok:
+        sys.exit(f"refused: {STATE} is damaged; check it, or delete it (its open requests are then forgotten)")
+    return st
+
+
 def site(c):
+    """The origin a browser reports for the relay, and its site name: lower-case host, port only if not the default."""
     u = urllib.parse.urlsplit(c["url"])
-    return f"{u.scheme}://{u.netloc}", u.hostname
+    scheme, host, port = u.scheme.lower(), u.hostname, u.port
+    default = {"https": 443, "http": 80}.get(scheme)
+    return f"{scheme}://{host}" + (f":{port}" if port and port != default else ""), host
 
 
 def http(method, url, body=None):
@@ -289,7 +311,9 @@ APPROVE_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "approve.p
 
 
 def approve_py(*args):
-    return subprocess.run([sys.executable, APPROVE_PY, *args], capture_output=True, text=True, env={**os.environ, "COMMS_DIR": D})
+    # A code may arrive any time while the relay keeps the request, unless the owner set a shorter APPROVAL_WINDOW.
+    env = {**os.environ, "COMMS_DIR": D, "APPROVAL_WINDOW": os.environ.get("APPROVAL_WINDOW", str(REQUEST_TTL))}
+    return subprocess.run([sys.executable, APPROVE_PY, *args], capture_output=True, text=True, env=env)
 
 
 def request(text):
@@ -299,18 +323,30 @@ def request(text):
         sys.exit("refused: no way to approve yet; the owner sets up a passkey (approve_remote.py setup prints how) or an authenticator (approve.py setup)")
     if not text.strip() or len(text) > 2000:
         sys.exit("refused: text must be 1 to 2000 characters")
+    code_id = None
+    if totp:
+        # approve.py keeps one open request: a code request made here replaces an older one, whose link then takes
+        # only a passkey. Made before the relay request, so a failure stops here.
+        r = approve_py("request", text)
+        m = re.search(r"^APPROVAL REQUEST ([0-9a-f]+):", r.stdout, re.M)
+        if r.returncode != 0 or not m:
+            sys.exit(f"refused: approve.py could not open a code request: {(r.stderr or r.stdout).strip()}")
+        code_id = m.group(1)
+        with locked():
+            older = [i for i, o in state()["open"].items() if o.get("code_id")]
+        if older:
+            print(f"note: codes now approve only this request; {', '.join(older)} can still be approved with a passkey")
     k, nonce = secrets.token_bytes(32), secrets.token_hex(16)
     payload = {"v": 2, "agent": c["agent"], "text": text, "nonce": nonce, "creds": [p["id"] for p in c.get("passkeys", [])], "totp": totp, "t": int(time.time())}
-    r = http("POST", c["url"] + "/api/request", json.dumps({"box": seal(k, json.dumps(payload).encode())}).encode())
+    r = http("POST", c["url"] + "/api/request", json.dumps({"box": seal(k, json.dumps(payload, ensure_ascii=False).encode())}).encode())
     if not r or not re.fullmatch(r"[0-9a-f]{32}", str(r.get("id"))):
         sys.exit("refused: the relay gave no request id")
     rid = r["id"]
-    code_id = None
-    if totp:  # an approve.py request, checked when the owner's code arrives through the relay
-        m = re.search(r"^APPROVAL REQUEST ([0-9a-f]+):", approve_py("request", text).stdout, re.M)
-        code_id = m and m.group(1)
     with locked():
-        st = load(STATE, {"open": {}, "used": {}})
+        st = state()
+        if code_id:
+            for o in st["open"].values():
+                o["code_id"] = None  # approve.py's request for it was just replaced
         st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "code_id": code_id, "seen": 0}
         st["open"] = {i: o for i, o in st["open"].items() if time.time() - o["t"] < 2 * REQUEST_TTL}
         write_private(STATE, json.dumps(st))
@@ -326,7 +362,7 @@ def check(rid, quiet=False):
     if not re.fullmatch(r"[0-9a-f]{32}", rid):
         sys.exit("refused: bad request id")
     with locked():
-        mine = load(STATE, {"open": {}, "used": {}})["open"].get(rid)
+        mine = state()["open"].get(rid)
     if not mine:
         sys.exit(f"refused: {rid} is not an open request of this agent (already used, or never sent from here)")
     d = http("GET", c["url"] + "/api/answer?" + urllib.parse.urlencode({"id": rid})) or {"answers": [], "open": False}
@@ -343,7 +379,7 @@ def check(rid, quiet=False):
                 approved = True
                 break
         with locked():
-            st = load(STATE, {"open": {}, "used": {}})
+            st = state()
             if rid in st["open"]:
                 st["open"][rid]["seen"] = len(answers) if not approved else n + 1
                 write_private(STATE, json.dumps(st))
@@ -354,7 +390,7 @@ def check(rid, quiet=False):
             print(f"PENDING {rid}")
         return 3
     with locked():
-        st = load(STATE, {"open": {}, "used": {}})
+        st = state()
         if rid not in st["open"]:
             sys.exit(f"refused: {rid} was already used")
         del st["open"][rid]
@@ -410,7 +446,7 @@ def main():
     elif a[:1] == ["check"] and len(a) == 2:
         sys.exit(check(a[1]))
     elif a[:1] == ["wait"] and len(a) in (2, 3):
-        sys.exit(wait(a[1], int(a[2]) if len(a) == 3 else 600))
+        sys.exit(wait(a[1], int(a[2]) if len(a) == 3 else REQUEST_TTL))
     else:
         sys.exit(__doc__)
 
