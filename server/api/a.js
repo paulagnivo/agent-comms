@@ -1,50 +1,36 @@
-// The approval page the coordinator links to: /a/<id>/<link secret>. It shows the request's exact text from this
-// server, never from the agent that sent the link, and approves with the owner's passkey: the passkey signs a
-// challenge built from that exact text.
-import { forLink, deny, approvalChallenge, approveWithPasskey, Refused } from "../lib/core.js";
-import { site } from "../lib/token.js";
-import { page, esc } from "../lib/page.js";
+// The approval page: /a/<id>#<key>. The key never reaches the server (browsers do not send the #fragment), so only
+// whoever holds the link can read the request. The page shows B's exact words and asks the owner's passkey to sign
+// a challenge built from them; B checks that signature itself.
+import { page } from "../lib/page.js";
 
-const script = (challenge, rpId) => `const ch=${JSON.stringify(challenge)},rp=${JSON.stringify(rpId)};
-const yes=document.getElementById('yes'),no=document.getElementById('no');
-const done=(t)=>{document.getElementById('act').remove();say(t)};
+const script = `const id=new URL(location.href).searchParams.get('id')||location.pathname.split('/').pop(),key=location.hash.slice(1);
+const yes=document.getElementById('yes'),no=document.getElementById('no'),act=document.getElementById('act');
+const done=t=>{act.remove();say(t)};let p;
+(async()=>{try{
+  if(!/^[0-9a-f]{32}$/.test(id)||!/^[A-Za-z0-9_-]{43}$/.test(key))throw new Error('This link is incomplete. Ask for it again.');
+  const r=await fetch('/api/request?id='+id);if(r.status===404)throw new Error('This request is no longer waiting: it expired, or the link is wrong.');
+  const j=await r.json();if(!r.ok)throw new Error(j.error);
+  p=await openBox(u2b(key),j.box);
+  document.getElementById('who').textContent=p.agent+' asks for your approval';
+  document.getElementById('when').textContent=Math.max(0,Math.round((Date.now()/1000-p.t)/60))+' min ago · its exact words:';
+  document.getElementById('text').textContent=p.text;document.getElementById('text').hidden=false;act.hidden=false;
+}catch(e){document.getElementById('who').textContent='Approve?';say(e.message,true)}})();
 yes.onclick=async()=>{yes.disabled=no.disabled=true;say('');try{
-  const c=await navigator.credentials.get({publicKey:{challenge:u2b(ch),rpId:rp,userVerification:'required',timeout:120000}});
-  const r=await post(location.pathname,{action:'approve',assertion:asAssertion(c)});
-  if(!r.ok)throw new Error(r.error);done('Approved. The agent can go ahead with exactly this.');
+  const ch=await sha(['agent-comms-approval-v2',p.agent,hex(await sha(p.text)),p.nonce].join('\\n'));
+  const c=await navigator.credentials.get({publicKey:{challenge:ch,rpId:location.hostname,userVerification:'required',timeout:120000,
+    allowCredentials:(p.creds||[]).map(x=>({type:'public-key',id:u2b(x)}))}});
+  const r=await post('/api/answer?id='+id,{decision:'approved',assertion:{id:c.id,clientDataJSON:b2u(c.response.clientDataJSON),authenticatorData:b2u(c.response.authenticatorData),signature:b2u(c.response.signature)}});
+  if(!r.ok)throw new Error(r.error);done('Approved. '+p.agent+' can go ahead with exactly this.');
 }catch(e){say(e.name==='NotAllowedError'?'Cancelled. Nothing was approved.':e.message,true);yes.disabled=no.disabled=false}};
-no.onclick=async()=>{yes.disabled=no.disabled=true;const r=await post(location.pathname,{action:'deny'});
-  r.ok?done('Denied. The agent will not do it.'):(say(r.error,true),yes.disabled=no.disabled=false)};`;
+no.onclick=async()=>{yes.disabled=no.disabled=true;const r=await post('/api/answer?id='+id,{decision:'denied'});
+  r.ok?done('Denied. '+p.agent+' will not do it.'):(say(r.error,true),yes.disabled=no.disabled=false)};`;
 
-const q = (request) => new URL(request.url).searchParams;
-
-export async function GET(request) {
-  const { rpId } = site(request);
-  try {
-    const r = await forLink(q(request).get("id"), q(request).get("cap"));
-    const mins = Math.max(0, Math.round((Date.now() / 1000 - r.created) / 60));
-    return page({
-      title: "Approve?",
-      host: rpId,
-      body: `<h1>${esc(r.agent)} asks for your approval</h1><p class="sub">${mins} min ago · its exact words:</p><div class="req">${esc(r.text)}</div>
-<div class="row" id="act"><button class="yes" id="yes">Approve with passkey</button><button class="no" id="no">Deny</button></div><p id="msg" class="msg" role="status"></p>`,
-      script: script(await approvalChallenge(r), rpId),
-    });
-  } catch (e) {
-    if (e instanceof Refused) return page({ title: "Approve?", host: rpId, body: `<p class="big">This request is no longer waiting.</p><p>It was decided already, it expired, or the link is wrong.</p>`, status: 404 });
-    throw e;
-  }
-}
-
-export async function POST(request) {
-  try {
-    const r = await forLink(q(request).get("id"), q(request).get("cap"));
-    const b = await request.json();
-    if (b.action === "deny") return Response.json({ decision: (await deny(r)).decision });
-    if (b.action === "approve") return Response.json({ decision: (await approveWithPasskey(r, b.assertion, site(request))).decision });
-    throw new Refused("unknown action");
-  } catch (e) {
-    if (e instanceof Refused || e instanceof SyntaxError) return Response.json({ error: e.message }, { status: 400 });
-    throw e;
-  }
+export function GET(request) {
+  return page({
+    title: "Approve?",
+    host: new URL(request.url).hostname,
+    body: `<h1 id="who">Loading…</h1><p class="sub" id="when"></p><div class="req" id="text" hidden></div>
+<div class="row" id="act" hidden><button class="yes" id="yes">Approve with passkey</button><button class="no" id="no">Deny</button></div><p id="msg" class="msg" role="status"></p>`,
+    script,
+  });
 }

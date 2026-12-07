@@ -1,13 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
-    {
-      "source": "/setup/:token",
-      "destination": "/api/setup?token=:token"
-    },
-    {
-      "source": "/a/:id/:cap",
-      "destination": "/api/a?id=:id&cap=:cap"
-    }
+    { "source": "/setup", "destination": "/api/setup" },
+    { "source": "/a/:id", "destination": "/api/a?id=:id" }
   ]
 }

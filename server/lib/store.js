@@ -49,12 +49,6 @@ export async function incr(key, ttl) {
   return n;
 }
 
-/** All keys with a prefix (pending requests are few, so SCAN-free KEYS is fine). */
-export async function keys(prefix) {
-  if (usingMemory) return [...mem.keys()].filter((k) => k.startsWith(prefix) && memGet(k) !== null);
-  return await redis(["KEYS", `${prefix}*`]);
-}
-
 export async function del(key) {
   if (usingMemory) mem.delete(key);
   else await redis(["DEL", key]);

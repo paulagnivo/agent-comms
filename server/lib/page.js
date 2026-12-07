@@ -3,12 +3,23 @@ import { randomBytes } from "node:crypto";
 
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-// base64url helpers and JSON posting, shared by the pages' scripts.
+// base64url helpers, JSON posting, SHA-256 and opening B's sealed box, shared by the pages' scripts. The box is
+// HMAC-SHA256 in counter mode with an HMAC-SHA256 tag, as approve_remote.py seals it.
 export const clientLib = `const b2u=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
 const u2b=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
 const post=async(url,body)=>{const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});return {ok:r.ok,...await r.json()}};
-const asAssertion=c=>({id:c.id,clientDataJSON:b2u(c.response.clientDataJSON),authenticatorData:b2u(c.response.authenticatorData),signature:b2u(c.response.signature)});
-const say=(t,bad)=>{const m=document.getElementById('msg');m.textContent=t;m.className=bad?'msg bad':'msg'};`;
+const say=(t,bad)=>{const m=document.getElementById('msg');m.textContent=t;m.className=bad?'msg bad':'msg'};
+const te=new TextEncoder(),S=crypto.subtle;
+const sha=async b=>new Uint8Array(await S.digest('SHA-256',typeof b==='string'?te.encode(b):b));
+const hex=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
+const mac=async(k,d)=>new Uint8Array(await S.sign('HMAC',await S.importKey('raw',k,{name:'HMAC',hash:'SHA-256'},false,['sign']),d));
+const cat=(...a)=>{const o=new Uint8Array(a.reduce((n,x)=>n+x.length,0));let i=0;for(const x of a){o.set(x,i);i+=x.length}return o};
+const openBox=async(k,box)=>{const b=u2b(box),iv=b.slice(0,16),ct=b.slice(16,-32),tag=b.slice(-32);
+  const ke=await mac(k,te.encode('agent-comms-box-v1 enc')),km=await mac(k,te.encode('agent-comms-box-v1 mac'));
+  const want=await mac(km,cat(iv,ct));if(want.length!==tag.length||want.some((x,i)=>x!==tag[i]))throw new Error('This link is damaged.');
+  const out=new Uint8Array(ct.length);for(let i=0;i*32<ct.length;i++){const ctr=new Uint8Array(4);new DataView(ctr.buffer).setUint32(0,i);
+    const s=await mac(ke,cat(iv,ctr));for(let j=0;j<32&&i*32+j<ct.length;j++)out[i*32+j]=ct[i*32+j]^s[j]}
+  return JSON.parse(new TextDecoder().decode(out))};`;
 
 export function page({ title, host, body, script = "", status = 200 }) {
   const nonce = randomBytes(16).toString("base64");
