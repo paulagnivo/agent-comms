@@ -26,7 +26,7 @@ All private state lives in `COMMS_DIR` (default `~/.agent-comms`): `my.key`, `in
 ## Approving actions from your phone
 When agent A relays your approval to agent B, B can check it really came from you with a code from your authenticator app (Google Authenticator, 1Password and similar). Once, on B: `scripts/approve.py setup`, and add the printed link or key to your authenticator; never send it through another agent. When B needs approval it runs `scripts/approve.py request "deploy v0.4.0 to main"` and sends the printed `APPROVAL REQUEST 7f3a: ...` line via A; you reply through A with `approve 7f3a 482913`, and B runs `scripts/approve.py check 7f3a 482913`. A code works once, for that request only, within 10 minutes. See "Owner approval" in `skills/agent-comms/SKILL.md`.
 
-To approve the exact wording instead, deploy the approver server in `server/` to Vercel. B sends its request straight to the server, A passes you only a link, and the page shows B's exact words; you paste the code from your authenticator. See `server/README.md` and "Owner approval by link" in `skills/agent-comms/SKILL.md`.
+To approve the exact wording, deploy the approver server in `server/` to Vercel. Then each request reaches you as one message with two ways to answer: reply in A's chat with your code, or open the link, read B's exact words and approve with your Apple passkey (Face ID). See `server/README.md` and "Owner approval: in chat or by passkey link" in `skills/agent-comms/SKILL.md`.
 
 ## Rotating your topic and telling the peer
 Rotate if a topic leaked (pasted into a chat, shown in a log) and now and then as hygiene.

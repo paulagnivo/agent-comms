@@ -6,13 +6,13 @@ decision with B's key over a hash of the text, and B checks it against its own c
 
 usage:
   approve_remote.py setup URL AGENT   create B's key (once) and print the AGENT_KEYS entry the owner adds to the server
-  approve_remote.py request "TEXT"    send a request; prints its id and the approval link to send to the owner via A
+  approve_remote.py request "TEXT"    send a request; prints its id, its link, and the message for A to give the owner
   approve_remote.py check ID          exit 0 and print APPROVED if the owner approved ID, 1 if denied or expired, 3 if pending
   approve_remote.py wait ID [SECS]    check every 5 seconds until decided or SECS (default 600) pass; exit 3 on timeout
 
 Files in COMMS_DIR, mode 600: approver.json (url, agent, key), approver-state.json (open requests, used ids).
 """
-import fcntl, hashlib, hmac, json, os, secrets, sys, time, urllib.error, urllib.parse, urllib.request
+import fcntl, hashlib, hmac, json, os, re, secrets, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 D = os.environ.get("COMMS_DIR", os.path.expanduser("~/.agent-comms"))
 CONF = os.path.join(D, "approver.json")
@@ -81,8 +81,24 @@ def request(text):
         st = load(STATE, {"open": {}, "used": {}})
         st["open"][r["id"]] = {"text": text, "t": time.time()}
         write_private(STATE, json.dumps(st))
+    link = c["url"] + r["link_path"]
     print(f"APPROVAL REQUEST {r['id']}: {text}")
-    print(f"APPROVAL LINK for the owner: {c['url']}{r['link_path']}")
+    print(f"APPROVAL LINK for the owner: {link}")
+    # The in-chat way: a TOTP request of approve.py, if the owner has set one up on this agent.
+    chat = None
+    if os.path.exists(os.path.join(D, "owner-totp.key")):
+        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "approve.py"), "request", text],
+                             capture_output=True, text=True, env={**os.environ, "COMMS_DIR": D}).stdout
+        m = re.search(r"^APPROVAL REQUEST ([0-9a-f]+):", out, re.M)
+        chat = m and m.group(1)
+    who = c["agent"]
+    print("FOR THE OWNER (send this to A, word for word):")
+    if chat:
+        print(f"{who} asks for your approval: {text}\n"
+              f"– in this chat: reply  approve {chat} <code from your authenticator>\n"
+              f"– or with your passkey, seeing {who}'s exact words: {link}")
+    else:
+        print(f"{who} asks for your approval – see its exact words and approve with your passkey: {link}")
 
 
 def check(rid, quiet=False):

@@ -1,14 +1,17 @@
-// Approval logic. Agents (B) post requests signed with their own key; the owner approves through the MCP tools with a
-// code from an authenticator; B fetches the decision, signed with its key over a hash of the exact request text.
-import { hmacHex, sha256Hex, randomId, safeEqualHex, totp, decisionMessage } from "./crypto.js";
-import * as store from "./store.js";
+// Approval logic. Agents (B) post requests signed with their own key. The owner opens the request's link, reads the
+// exact text and approves with a passkey; the passkey signs a challenge built from that text. B fetches the decision,
+// signed with its key over a hash of the text, and checks it against its own copy.
 import { randomBytes } from "node:crypto";
+import { hmacHex, sha256Hex, randomId, safeEqualHex, decisionMessage } from "./crypto.js";
+import { b64u, verifyAssertion, verifyRegistration } from "./webauthn.js";
+import * as store from "./store.js";
 
 const env = (k, d) => process.env[k] ?? d;
 const REQUEST_TTL = Number(env("APPROVAL_TTL", "3600")); // seconds a request waits for the owner
 const DECISION_TTL = 86400;
+const LONG = 10 * 365 * 86400;
 const MAX_TEXT = 2000;
-const MAX_TRIES = 5; // wrong codes per request before it is denied
+const MAX_TRIES = 5; // failed passkey attempts per request before it is denied
 const SKEW = 300; // seconds a signed agent call stays valid
 
 export class Refused extends Error {}
@@ -32,6 +35,7 @@ export async function createRequest(raw, sig) {
   if (typeof b.nonce !== "string" || !/^[0-9a-f]{16,64}$/.test(b.nonce)) throw new Refused("bad nonce");
   if (!(await store.put(`nonce:${b.agent}:${b.nonce}`, 1, 2 * SKEW, { nx: true }))) throw new Refused("replayed request");
   if (typeof b.text !== "string" || !b.text.trim() || b.text.length > MAX_TEXT) throw new Refused(`text must be 1 to ${MAX_TEXT} characters`);
+  if (!(await passkeys()).length) throw new Refused("the owner has no passkey yet: open /setup/<SETUP_TOKEN>");
   const id = randomId();
   const cap = randomBytes(16).toString("hex"); // the link's secret: only whoever holds the link can open the page
   await store.put(`req:${id}`, { id, agent: b.agent, text: b.text, cap, created: Math.floor(Date.now() / 1000) }, REQUEST_TTL);
@@ -46,15 +50,6 @@ export async function status(id) {
   return { status: (await store.get(`req:${id}`)) ? "pending" : "expired" };
 }
 
-export async function listPending() {
-  const out = [];
-  for (const k of await store.keys("req:")) {
-    const r = await store.get(k);
-    if (r && !(await store.get(`dec:${r.id}`))) out.push({ id: r.id, agent: r.agent, text: r.text, created: r.created });
-  }
-  return out.sort((a, b) => a.created - b.created);
-}
-
 async function decide(r, decision) {
   const key = agentKeys()[r.agent];
   if (!key) throw new Refused("agent no longer configured");
@@ -65,53 +60,85 @@ async function decide(r, decision) {
   return d;
 }
 
-async function pending(id) {
-  const r = /^[0-9a-f]{16}$/.test(String(id)) ? await store.get(`req:${id}`) : null;
-  if (!r || (await store.get(`dec:${id}`))) throw new Refused(`no pending request ${id}`);
-  return r;
-}
-
-/** The owner's authenticator secret: OWNER_TOTP_SECRET if set, else the one the setup page created. */
-export async function ownerSecret() {
-  return env("OWNER_TOTP_SECRET", "") || (await store.get("owner_totp")) || "";
-}
-
-/** Create the owner's secret once. Returns it, or null if one exists already (it is never shown again). */
-export async function createOwnerSecret() {
-  if (env("OWNER_TOTP_SECRET", "")) return null;
-  const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-  const bytes = randomBytes(20);
-  let bits = "", secret = "";
-  for (const x of bytes) bits += x.toString(2).padStart(8, "0");
-  for (let i = 0; i < bits.length; i += 5) secret += alpha[parseInt(bits.slice(i, i + 5), 2)];
-  return (await store.put("owner_totp", secret, 10 * 365 * 86400, { nx: true })) ? secret : null;
-}
-
 /** The request behind an approval link, if the link is right and it is still pending. */
 export async function forLink(id, cap) {
-  const r = await pending(id);
-  if (!/^[0-9a-f]{32}$/.test(String(cap)) || !safeEqualHex(r.cap, String(cap))) throw new Refused(`no pending request ${id}`);
+  const r = /^[0-9a-f]{16}$/.test(String(id)) ? await store.get(`req:${id}`) : null;
+  if (!r || (await store.get(`dec:${id}`)) || !/^[0-9a-f]{32}$/.test(String(cap)) || !safeEqualHex(r.cap, String(cap))) throw new Refused("no such pending request");
   return r;
 }
 
-export async function approve(id, code) {
-  const r = await pending(id);
-  const secret = await ownerSecret();
-  if (!secret) throw new Refused("the owner has not set up an authenticator yet: open /setup/<MCP_TOKEN>");
-  const c = String(code ?? "").replace(/\s/g, "");
-  const step = Math.floor(Date.now() / 30000);
-  const match = /^\d{6}$/.test(c) ? [step - 1, step, step + 1].find((s) => totp(secret, s) === c) : undefined;
-  if (match === undefined) {
-    if ((await store.incr(`fails:${id}`, REQUEST_TTL)) >= MAX_TRIES) {
-      await decide(r, "denied");
-      throw new Refused(`wrong code; ${MAX_TRIES} wrong codes, request ${id} denied`);
-    }
-    throw new Refused("wrong code");
-  }
-  if (!(await store.put(`step:${match}`, 1, 120, { nx: true }))) throw new Refused("this code was already used; wait for the next one");
-  return decide(r, "approved");
+export async function deny(r) {
+  return decide(r, "denied");
 }
 
-export async function deny(id) {
-  return decide(await pending(id), "denied");
+// ---- passkeys ----
+
+export async function passkeys() {
+  return (await store.get("passkeys")) || [];
+}
+
+/** Start adding a passkey. The first needs only the setup token; later ones also need an existing passkey's approval,
+ *  so a leaked setup token cannot add a passkey of its own. */
+export async function registrationOptions(rpId) {
+  const challenge = b64u(randomBytes(32));
+  await store.put("regchal", challenge, 300);
+  const have = await passkeys();
+  return {
+    publicKey: {
+      challenge,
+      rp: { id: rpId, name: "agent-comms approver" },
+      user: { id: b64u(randomBytes(16)), name: "owner", displayName: "Owner (agent-comms approver)" },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+      authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      excludeCredentials: have.map((p) => ({ type: "public-key", id: p.id })),
+      attestation: "none",
+      timeout: 120000,
+    },
+    needsExisting: have.length > 0,
+  };
+}
+
+export async function finishRegistration(resp, ctx, existingAssertion) {
+  const challenge = await store.get("regchal");
+  if (!challenge) throw new Refused("setup timed out; reload the page");
+  await store.del("regchal");
+  const have = await passkeys();
+  if (have.length) {
+    // An existing passkey must approve adding this one, over the same challenge.
+    const pk = have.find((p) => p.id === existingAssertion?.id);
+    try { verifyAssertion(existingAssertion || {}, pk || {}, { ...ctx, challenge }); } catch { throw new Refused("adding another passkey needs one you already have"); }
+  }
+  let p;
+  try { p = verifyRegistration(resp, { ...ctx, challenge }); } catch (e) { throw new Refused(`passkey not added: ${e.message}`); }
+  if (have.length >= 10) throw new Refused("10 passkeys already; remove one first");
+  await store.put("passkeys", [...have, { ...p, added: Math.floor(Date.now() / 1000) }], LONG);
+  return have.length + 1;
+}
+
+/** The challenge a passkey signs to approve r: it holds the request id, the agent and a hash of the exact text. */
+export async function approvalChallenge(r) {
+  const nonce = randomBytes(16).toString("hex");
+  await store.put(`chal:${r.id}`, nonce, 600);
+  return challengeFor(r, nonce);
+}
+
+const challengeFor = (r, nonce) =>
+  b64u(Buffer.from(sha256Hex(["agent-comms-approval-v1", r.id, r.agent, sha256Hex(r.text), nonce].join("\n")), "hex"));
+
+export async function approveWithPasskey(r, resp, ctx) {
+  const nonce = await store.get(`chal:${r.id}`);
+  if (!nonce) throw new Refused("this page timed out; reload it");
+  const pk = (await passkeys()).find((p) => p.id === resp?.id);
+  try {
+    if (!pk) throw new Error("unknown passkey");
+    verifyAssertion(resp, pk, { ...ctx, challenge: challengeFor(r, nonce) });
+  } catch (e) {
+    if ((await store.incr(`fails:${r.id}`, REQUEST_TTL)) >= MAX_TRIES) {
+      await decide(r, "denied");
+      throw new Refused(`${MAX_TRIES} failed attempts; request denied`);
+    }
+    throw new Refused(`not approved: ${e.message}`);
+  }
+  await store.del(`chal:${r.id}`); // a signature works once
+  return decide(r, "approved");
 }

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Owner approval for agent-comms: agents post requests, the owner approves in Claude through an MCP connector",
+  "description": "Owner approval for agent-comms: agents post requests, the owner approves the exact text with a passkey",
   "engines": { "node": ">=20" },
   "scripts": {
     "test": "node test.mjs"
