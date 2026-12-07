@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import * as store from "./store.js";
 
 export const REQUEST_TTL = 3600; // seconds a request waits for the owner
-const ANSWER_TTL = 86400;
+const ANSWER_TTL = REQUEST_TTL + 600; // answers are no use once the request is gone; B ignores them after its hour
 const MAX_BOX = 16000;
 const MAX_ANSWER = 4000;
 const MAX_ANSWERS = 10; // per request: the owner's own tries, and room for junk from whoever has the link

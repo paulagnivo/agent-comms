@@ -17,6 +17,13 @@ async function redis(cmd) {
   return (await r.json()).result;
 }
 
+/** Several commands as one Redis transaction (Upstash's /multi-exec): all of them run, with nothing in between. */
+async function atomic(cmds) {
+  const r = await fetch(`${url}/multi-exec`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(cmds) });
+  if (!r.ok) throw new Error(`store error ${r.status}`);
+  return (await r.json()).map((x) => { if (x.error) throw new Error(`store error: ${x.error}`); return x.result; });
+}
+
 export const usingMemory = !url || !token;
 if (usingMemory && process.env.VERCEL) throw new Error("KV_REST_API_URL and KV_REST_API_TOKEN must be set");
 
@@ -44,8 +51,7 @@ export async function incr(key, ttl) {
     mem.set(key, { v: String(n), exp: Date.now() + ttl * 1000 });
     return n;
   }
-  const n = await redis(["INCR", key]);
-  await redis(["EXPIRE", key, String(ttl)]);
+  const [n] = await atomic([["INCR", key], ["EXPIRE", key, String(ttl)]]);
   return n;
 }
 
@@ -59,9 +65,8 @@ export async function push(key, value, ttl, max) {
     mem.set(key, { v: list.slice(0, max), exp: Date.now() + ttl * 1000 });
     return list.length;
   }
-  const n = await redis(["RPUSH", key, v]);
-  if (n > max) await redis(["LTRIM", key, "0", String(max - 1)]);
-  await redis(["EXPIRE", key, String(ttl)]);
+  // one transaction: a reader never sees more than max entries, and the list never lives without its expiry
+  const [n] = await atomic([["RPUSH", key, v], ["LTRIM", key, "0", String(max - 1)], ["EXPIRE", key, String(ttl)]]);
   return n;
 }
 

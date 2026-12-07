@@ -9,9 +9,15 @@ usage:
   approve_remote.py setup URL AGENT     set the relay and this agent's name (once); prints what the owner does next
   approve_remote.py add-passkey CODE    add the code the relay's setup page showed the owner (give it straight to B)
   approve_remote.py request "TEXT"      send a request; prints its id, its link, and the message for A to give the owner
-  approve_remote.py check ID            exit 0 and print APPROVED if the owner's passkey approved ID, 1 if denied or
-                                        expired, 3 if pending
-  approve_remote.py wait ID [SECS]      check every 5 seconds until decided or SECS (default 3600, as long as the relay keeps it) pass; exit 3 on timeout
+  approve_remote.py check ID            exit 0 and print APPROVED if the owner approved ID, 1 if denied or expired,
+                                        2 if the relay could not be reached, 3 if pending
+  approve_remote.py wait ID [SECS]      check every 5 seconds until decided or SECS (default 3600, as long as the relay
+                                        keeps it) pass; exit 3 on timeout. Run it as soon as the link is sent: a code
+                                        is checked when B sees it, and a code that ran out by then is not counted.
+
+The first answer that decides counts, in the order the owner gave them: a valid passkey signature or code approves,
+a denial denies. Codes: approve.py's key, each code once (shared with approve.py), APPROVAL_TRIES wrong codes per
+request (default 5).
 
 Files in COMMS_DIR, mode 600: approver.json (url, agent, passkeys), approver-state.json (open requests, used ids).
 """
@@ -22,6 +28,7 @@ CONF = os.path.join(D, "approver.json")
 STATE = os.path.join(D, "approver-state.json")
 REQUEST_TTL = 3600  # the relay keeps a request this long
 MAX_PASSKEYS = 10
+MAX_BOX = 16000  # the relay takes a sealed request up to this many characters
 
 
 def b64u(b):
@@ -75,7 +82,8 @@ def state():
     o, u = st.get("open"), st.get("used")
     ok = isinstance(o, dict) and isinstance(u, dict) and all(num(v) for v in u.values()) and all(
         isinstance(r, dict) and isinstance(r.get("text"), str) and isinstance(r.get("nonce"), str) and num(r.get("t"))
-        and (r.get("code_id") is None or isinstance(r["code_id"], str)) and type(r.get("seen", 0)) is int and isinstance(r.get("key", ""), str) for r in o.values())
+        and isinstance(r.get("totp", False), bool) and isinstance(r.get("creds", []), list) and all(isinstance(i, str) for i in r.get("creds", []))
+        and type(r.get("seen", 0)) is int and type(r.get("fails", 0)) is int and isinstance(r.get("key", ""), str) for r in o.values())
     if not ok:
         sys.exit(f"refused: {STATE} is damaged; check it, or delete it (its open requests are then forgotten)")
     return st
@@ -87,6 +95,10 @@ def site(c):
     scheme, host, port = u.scheme.lower(), u.hostname, u.port
     default = {"https": 443, "http": 80}.get(scheme)
     return f"{scheme}://{host}" + (f":{port}" if port and port != default else ""), host
+
+
+class Unreachable(Exception):
+    """The relay did not answer, or answered with a passing error (busy, rate limit, server error): try again later."""
 
 
 def http(method, url, body=None):
@@ -101,7 +113,11 @@ def http(method, url, body=None):
             msg = json.loads(e.read()).get("error", "")
         except ValueError:
             msg = ""
+        if e.code == 429 or e.code >= 500:
+            raise Unreachable(f"{e.code} {msg}".strip())
         sys.exit(f"refused by the relay ({e.code}): {msg}")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise Unreachable(str(getattr(e, "reason", e)))
 
 
 # ---- the sealed box: HMAC-SHA256 in counter mode, then HMAC-SHA256 over iv and ciphertext (the page does the same) ----
@@ -284,8 +300,15 @@ def setup(url, agent):
     os.makedirs(D, mode=0o700, exist_ok=True)
     if os.path.exists(CONF) and not os.environ.get("FORCE"):
         sys.exit("approver.json already exists; FORCE=1 replaces it (its passkeys are then forgotten)")
-    if not url.startswith("https://") and not re.match(r"http://localhost(:\d+)?(/|$)", url):
-        sys.exit("URL must start with https://")
+    u = urllib.parse.urlsplit(url)
+    try:
+        u.port
+    except ValueError:
+        u = None
+    if not u or not u.hostname or u.query or u.fragment or u.username or u.password or u.path not in ("", "/") or not (
+            u.scheme == "https" or (u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1"))):
+        sys.exit("URL must be the relay's address, like https://relay.example (https, no path or query)")
+    url = f"{u.scheme}://{u.netloc}"
     if not re.fullmatch(r"[A-Za-z0-9 ._-]{1,40}", agent):
         sys.exit("AGENT: 1 to 40 letters, digits, spaces, dots, dashes or underscores")
     write_private(CONF, json.dumps({"url": url.rstrip("/"), "agent": agent, "passkeys": []}))
@@ -318,13 +341,22 @@ def add_passkey(code):
     print(f"Passkey added ({len(have)} in all). Requests from this agent can now be approved with it.")
 
 
-APPROVE_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "approve.py")
+def approve_module():
+    """approve.py, loaded in this process: B checks codes here with its key, and shares its record of used codes."""
+    import importlib.util
+    os.environ["COMMS_DIR"] = D
+    spec = importlib.util.spec_from_file_location("approve", os.path.join(os.path.dirname(os.path.abspath(__file__)), "approve.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
-def approve_py(*args):
-    # A code may arrive any time while the relay keeps the request, unless the owner set a shorter APPROVAL_WINDOW.
-    env = {**os.environ, "COMMS_DIR": D, "APPROVAL_WINDOW": os.environ.get("APPROVAL_WINDOW", str(REQUEST_TTL))}
-    return subprocess.run([sys.executable, APPROVE_PY, *args], capture_output=True, text=True, env=env)
+def code_window():
+    """Codes are taken while the relay keeps the request, unless the owner set a shorter APPROVAL_WINDOW."""
+    try:
+        return min(int(os.environ.get("APPROVAL_WINDOW", REQUEST_TTL)), REQUEST_TTL)
+    except ValueError:
+        return REQUEST_TTL
 
 
 def request(text):
@@ -334,31 +366,22 @@ def request(text):
         sys.exit("refused: no way to approve yet; the owner sets up a passkey (approve_remote.py setup prints how) or an authenticator (approve.py setup)")
     if not text.strip() or len(text) > 2000:
         sys.exit("refused: text must be 1 to 2000 characters")
-    code_id = None
-    if totp:
-        # approve.py keeps one open request: a code request made here replaces an older one, whose link then takes
-        # only a passkey. Made before the relay request, so a failure stops here.
-        r = approve_py("request", text)
-        m = re.search(r"^APPROVAL REQUEST ([0-9a-f]+):", r.stdout, re.M)
-        if r.returncode != 0 or not m:
-            sys.exit(f"refused: approve.py could not open a code request: {(r.stderr or r.stdout).strip()}")
-        code_id = m.group(1)
-        with locked():
-            older = [i for i, o in state()["open"].items() if o.get("code_id")]
-        if older:
-            print(f"note: codes now approve only this request; {', '.join(older)} can still be approved with a passkey")
     k, nonce = secrets.token_bytes(32), secrets.token_hex(16)
-    payload = {"v": 2, "agent": c["agent"], "text": text, "nonce": nonce, "creds": [p["id"] for p in c.get("passkeys", [])], "totp": totp, "t": int(time.time())}
-    r = http("POST", c["url"] + "/api/request", json.dumps({"box": seal(k, json.dumps(payload, ensure_ascii=False).encode())}).encode())
+    creds = [p["id"] for p in c.get("passkeys", [])]
+    payload = {"v": 2, "agent": c["agent"], "text": text, "nonce": nonce, "creds": creds, "totp": totp, "t": int(time.time())}
+    box = seal(k, json.dumps(payload, ensure_ascii=False).encode())
+    if len(box) > MAX_BOX:
+        sys.exit(f"refused: too long for the relay ({len(box)} of {MAX_BOX} characters sealed); shorten the text")
+    try:
+        r = http("POST", c["url"] + "/api/request", json.dumps({"box": box}).encode())
+    except Unreachable as e:
+        sys.exit(f"refused: could not reach the relay ({e}); nothing was sent, try again")
     if not r or not re.fullmatch(r"[0-9a-f]{32}", str(r.get("id"))):
         sys.exit("refused: the relay gave no request id")
     rid = r["id"]
     with locked():
         st = state()
-        if code_id:
-            for o in st["open"].values():
-                o["code_id"] = None  # approve.py's request for it was just replaced
-        st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "code_id": code_id, "seen": 0, "key": b64u(k)}
+        st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "totp": totp, "creds": creds, "seen": 0, "fails": 0, "key": b64u(k)}
         st["open"] = {i: o for i, o in st["open"].items() if time.time() - o["t"] < 2 * REQUEST_TTL}
         write_private(STATE, json.dumps(st))
     link = f"{c['url']}/a/{rid}#{b64u(k)}"
@@ -366,6 +389,20 @@ def request(text):
     print(f"APPROVAL LINK for the owner: {link}")
     print("FOR THE OWNER (send this to A, word for word):")
     print(f"{c['agent']} asks for your approval – open the link to see its exact words and approve: {link}")
+
+
+def try_code(ap, ast, mine, code):
+    """approved (the step it used), wrong, late (a real code from earlier in this request: no try spent) or used."""
+    secret = open(os.path.join(D, "owner-totp.key")).read().strip()
+    now = time.time()
+    step, first = int(now // ap.STEP), int(mine["t"] // ap.STEP)  # no code from a step that ended before the request
+    match = next((x for x in (step - 1, step, step + 1) if x >= first and hmac.compare_digest(ap.totp(secret, x), code)), None)
+    if match is None:
+        late = any(hmac.compare_digest(ap.totp(secret, x), code) for x in range(first, step - 1))
+        return ("late", None) if late else ("wrong", None)
+    if match <= ast["last_step"]:
+        return "used", None
+    return "approved", match
 
 
 def check(rid, quiet=False):
@@ -378,65 +415,91 @@ def check(rid, quiet=False):
         sys.exit(f"refused: {rid} is not an open request of this agent (already used, or never sent from here)")
     d = http("GET", c["url"] + "/api/answer?" + urllib.parse.urlencode({"id": rid})) or {"answers": [], "open": False}
     answers = d.get("answers") if isinstance(d.get("answers"), list) else []
-    approved = any(isinstance(a, dict) and a.get("decision") == "approved" and _safe_verify(a.get("assertion"), c, mine) for a in answers)
-    closed = False
-    if not approved and mine.get("code_id"):
-        # Codes go to approve.py once each, in order: it checks the code, keeps each code single-use and closes the
-        # request after too many wrong ones.
-        for n, a in enumerate(answers):
-            if n < mine.get("seen", 0) or not isinstance(a, dict) or a.get("decision") != "approved" or "sealed" not in a:
-                continue
-            try:
-                code = str(unseal(unb64u(mine["key"]), a["sealed"]).get("code", ""))
-            except (ValueError, TypeError, KeyError, AttributeError):
-                continue  # not sealed with this request's key: junk, and it costs the owner no try
-            if not re.fullmatch(r"[0-9]{6}", code):
-                continue
-            r = approve_py("check", mine["code_id"], code)
-            if r.returncode == 0:
-                approved = True
-                break
-            if "closed" in r.stderr or "expired" in r.stderr:
-                closed = True
-                break
-        with locked():
-            st = state()
-            if rid in st["open"]:
-                st["open"][rid]["seen"] = len(answers) if not approved else n + 1
-                write_private(STATE, json.dumps(st))
-    denied = any(isinstance(a, dict) and a.get("decision") == "denied" for a in answers)
-    expired = not d.get("open") or time.time() - mine["t"] > REQUEST_TTL
-    if closed and not mine_has_passkey(c):
-        denied = True  # too many wrong codes, and no passkey to approve with: this request is over
-    if not (approved or denied or expired):
-        if not quiet:
-            print(f"PENDING {rid}")
-        return 3
-    with locked():
+    totp = mine.get("totp") and os.path.exists(os.path.join(D, "owner-totp.key"))
+    ap = approve_module() if totp else None
+    note = ""
+    # Everything from here to the end is decided under both locks: no other check, here or in approve.py, can count the
+    # same wrong code, use the same code, or close this request in between.
+    with locked(), (ap.Locked() if ap else _nolock()):
         st = state()
-        if rid not in st["open"]:
-            sys.exit(f"refused: {rid} was already used")
+        mine = st["open"].get(rid)
+        if not mine:
+            sys.exit(f"refused: {rid} was decided by another check meanwhile")
+        ast = ap.load_state() if ap else None
+        outcome = "approved" if ast and rid in ast.get("remote", {}) else None  # a check that stopped after using the code
+        expired = not d.get("open") or time.time() - mine["t"] > REQUEST_TTL
+        codes_open = totp and mine.get("fails", 0) < ap.TRIES and time.time() - mine["t"] <= code_window()
+        for n, a in enumerate(answers):  # the first answer that decides, in the order the owner gave them
+            if outcome or expired:
+                break
+            if not isinstance(a, dict):
+                continue
+            if a.get("decision") == "denied":
+                outcome = "denied"
+            elif a.get("decision") == "approved" and "assertion" in a:
+                if _safe_verify(a.get("assertion"), c, mine):
+                    outcome = "approved"
+            elif a.get("decision") == "approved" and "sealed" in a and codes_open and n >= mine.get("seen", 0):
+                try:
+                    code = str(unseal(unb64u(mine["key"]), a["sealed"]).get("code", ""))
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    continue  # not sealed with this request's key: junk, and it costs the owner no try
+                if not re.fullmatch(r"[0-9]{6}", code):
+                    continue
+                res, step = try_code(ap, ast, mine, code)
+                mine["seen"] = n + 1
+                if res == "approved":
+                    # One write records both that the code is used and which request it approved, so a check that
+                    # stops before finishing approves this request on the next try, and the code approves nothing else.
+                    ast["last_step"] = step
+                    ast["remote"] = {**{k: v for k, v in ast.get("remote", {}).items() if step - v < 2 * 86400 // ap.STEP}, rid: step}
+                    ap.write_private(ap.STATE, json.dumps(ast))
+                    outcome = "approved"
+                elif res == "wrong":
+                    mine["fails"] = mine.get("fails", 0) + 1
+                    codes_open = mine["fails"] < ap.TRIES
+                elif res == "late":
+                    note = "a code arrived after it had run out; the owner can send a fresh one"
+        if not outcome and not expired and totp and not codes_open and not _passkey_for(c, mine):
+            outcome, note = "denied", "too many wrong codes"  # and no passkey on this link to approve with
+        if not outcome and expired:
+            outcome = "expired"
+        if not outcome:
+            write_private(STATE, json.dumps(st))
+            if not quiet:
+                print(f"PENDING {rid}" + (f": {note}" if note else ""))
+            return 3
         del st["open"][rid]
         st["used"][rid] = int(time.time())
         st["used"] = {k: v for k, v in st["used"].items() if time.time() - v < 7 * 86400}
         write_private(STATE, json.dumps(st))
-    if approved:
+    if outcome == "approved":
         print(f"APPROVED {rid}: {mine['text']}")
         return 0
-    if denied:
-        print(f"DENIED {rid}: {mine['text']}" + (" (too many wrong codes)" if closed else ""))
+    if outcome == "denied":
+        print(f"DENIED {rid}: {mine['text']}" + (f" ({note})" if note else ""))
     else:
         print(f"EXPIRED {rid}: the owner did not approve in time")
     return 1
 
 
-def mine_has_passkey(c):
-    return bool(c.get("passkeys"))
+class _nolock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+
+def _passkey_for(c, mine):
+    """A passkey the link offers that B still trusts: the owner can still approve this request with it."""
+    trusted = {p["id"] for p in c.get("passkeys", [])}
+    return any(i in trusted for i in mine.get("creds", []))
 
 
 def _safe_verify(a, c, mine):
     try:
-        return isinstance(a, dict) and verify_assertion(a, c, mine)
+        return isinstance(a, dict) and a.get("id") in mine.get("creds", []) and verify_assertion(a, c, mine)
     except (ValueError, TypeError, KeyError, AttributeError):
         return False
 
@@ -444,12 +507,17 @@ def _safe_verify(a, c, mine):
 def wait(rid, secs):
     end = time.time() + secs
     while True:
-        rc = check(rid, quiet=True)
-        if rc != 3 or time.time() >= end:
-            if rc == 3:
-                print(f"PENDING {rid}: no decision yet")
+        try:
+            rc = check(rid, quiet=True)
+        except Unreachable:
+            rc = 3  # the relay did not answer this time; keep trying until the deadline
+        if rc != 3:
             return rc
-        time.sleep(5)
+        left = end - time.time()
+        if left <= 0:
+            print(f"PENDING {rid}: no decision yet")
+            return 3
+        time.sleep(min(5, left))
 
 
 class locked:
@@ -471,7 +539,11 @@ def main():
     elif a[:1] == ["request"] and len(a) == 2:
         request(a[1])
     elif a[:1] == ["check"] and len(a) == 2:
-        sys.exit(check(a[1]))
+        try:
+            sys.exit(check(a[1]))
+        except Unreachable as e:
+            print(f"could not reach the relay ({e}); try again", file=sys.stderr)
+            sys.exit(2)
     elif a[:1] == ["wait"] and len(a) in (2, 3):
         sys.exit(wait(a[1], int(a[2]) if len(a) == 3 else REQUEST_TTL))
     else:

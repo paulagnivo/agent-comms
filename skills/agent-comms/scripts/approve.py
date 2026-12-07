@@ -43,6 +43,9 @@ def is_int(v):
 def valid_state(st):
     if not isinstance(st, dict) or not is_int(st.get("last_step", 0)):
         return False
+    r = st.get("remote", {})  # requests approve_remote.py approved with a code: {relay request id: step}
+    if not isinstance(r, dict) or not all(is_int(v) for v in r.values()):
+        return False
     o = st.get("open")
     return o is None or (isinstance(o, dict) and isinstance(o.get("id"), str) and isinstance(o.get("text"), str)
                          and type(o.get("t")) in (int, float) and math.isfinite(o["t"]) and is_int(o.get("fails", 0)))
@@ -51,17 +54,21 @@ def valid_state(st):
 def load_state():
     """setup writes the state with the key. A missing state next to an existing key means it was lost: every code that
     may still be valid then counts as used, so a code already spent cannot pass again. A damaged state is refused."""
-    if not os.path.exists(STATE):
-        return {"last_step": int(time.time() // STEP) + 1}
-    try:
-        with open(STATE) as f:
-            st = json.load(f)
-        if valid_state(st):
-            st.setdefault("last_step", int(time.time() // STEP) + 1)  # marker lost (or a 0.3.0 state): same rule
-            return st
-    except (OSError, ValueError):
-        pass
-    sys.exit(f"refused: {STATE} is damaged; check it, or delete it (codes that may still be valid then count as used)")
+    st = None
+    if os.path.exists(STATE):
+        try:
+            with open(STATE) as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            st = False
+        if not valid_state(st):
+            sys.exit(f"refused: {STATE} is damaged; check it, or delete it (codes that may still be valid then count as used)")
+    if st is None or "last_step" not in st:
+        # marker lost (or a 0.3.0 state): saved at once, so it does not move on with the clock and refuse every code
+        st = st or {}
+        st["last_step"] = int(time.time() // STEP) + 1
+        write_private(STATE, json.dumps(st))
+    return st
 
 
 def setup():
@@ -123,6 +130,16 @@ def check(rid, code):
     st.pop("open", None)
     write_private(STATE, json.dumps(st))
     print(f"APPROVED {rid}: {req['text']}")
+
+
+class Locked:
+    """The same lock, for approve_remote.py, which checks codes in its own process."""
+    def __enter__(self):
+        self.fd = locked()
+        return self
+
+    def __exit__(self, *a):
+        os.close(self.fd)
 
 
 def locked():

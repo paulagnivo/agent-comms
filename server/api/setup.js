@@ -11,7 +11,7 @@ btn.onclick=async()=>{btn.disabled=true;say('');try{
   code.textContent='acpk1.'+b2u(c.rawId)+'.'+c.response.getPublicKeyAlgorithm()+'.'+b2u(c.response.getPublicKey());
   out.hidden=false;btn.hidden=true;say('Passkey created.');
 }catch(e){say(e.name==='NotAllowedError'?'Cancelled.':e.message,true);btn.disabled=false}};
-copy.onclick=async()=>{await navigator.clipboard.writeText(code.textContent);say('Copied.')};`;
+copy.onclick=async()=>{try{await navigator.clipboard.writeText(code.textContent);say('Copied.')}catch{say('Could not copy: select the code above and copy it yourself.',true)}};`;
 
 export function GET(request) {
   return page({
@@ -19,7 +19,7 @@ export function GET(request) {
     host: new URL(request.url).hostname,
     body: `<h1>Approver passkey</h1><p class="sub">Create the passkey you will approve your agents' requests with. It syncs to your other devices through your passkey provider, such as iCloud Keychain or Google Password Manager.</p>
 <div class="row"><button class="yes" id="add">Create passkey</button></div>
-<div id="out" hidden><p>Give this code straight to your agent (it runs <code>approve_remote.py add-passkey</code>), never through another agent. Keep a copy in your notes: the same code works for all your agents.</p>
+<div id="out" hidden><p>Give this code straight to your agent (it runs <code>approve_remote.py add-passkey</code>), never through another agent. Keep a copy in your notes: the same code works for all your agents that use this relay. A passkey belongs to this site name: for a relay at another address, create a passkey there.</p>
 <div class="req" id="code" style="font:13px ui-monospace,monospace"></div><div class="row"><button class="no" id="copy">Copy code</button></div></div>
 <p id="msg" class="msg" role="status"></p>`,
     script,

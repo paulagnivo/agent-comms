@@ -6,10 +6,12 @@ import { createHash, createHmac, generateKeyPairSync, randomBytes, sign } from "
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 for (const k of ["KV_REST_API_URL", "KV_REST_API_TOKEN", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "VERCEL"]) delete process.env[k]; // in-memory store only
 const dir = mkdtempSync(join(tmpdir(), "approver-"));
-const B = new URL("../skills/agent-comms/scripts/approve_remote.py", import.meta.url).pathname;
+const B = fileURLToPath(new URL("../skills/agent-comms/scripts/approve_remote.py", import.meta.url));
+const A = fileURLToPath(new URL("../skills/agent-comms/scripts/approve.py", import.meta.url));
 const { serve } = await import("./dev.mjs");
 const store = await import("./lib/store.js");
 const server = await serve();
@@ -70,7 +72,8 @@ const phone = makePasskey(), stranger = makePasskey();
 const approve = (id, a) => postJson(`${base}/api/answer?id=${id}`, { decision: "approved", assertion: a });
 
 let ok = 0;
-const t = async (name, fn) => { await fn(); ok++; console.log(`ok: ${name}`); };
+// each check starts with a fresh hourly write allowance, so the many requests here stay under the relay's limit
+const t = async (name, fn) => { await store.del(`rate:w:local:${Math.floor(Date.now() / 3600000)}`); await fn(); ok++; console.log(`ok: ${name}`); };
 const newRequest = async (text) => {
   const rr = await b("request", text); const out = rr.stdout + rr.stderr;
   return { id: out.match(/APPROVAL REQUEST ([0-9a-f]{32})/)?.[1], link: out.match(/APPROVAL LINK for the owner: (\S+)/)?.[1], out };
@@ -168,7 +171,6 @@ try {
     assert.equal((await postJson(`${base}/api/answer?id=${x.id}`, { decision: "denied" })).status, 409);
   });
   await t("authenticator codes travel through the relay too; B checks them; wrong or reused codes fail", async () => {
-    const A = new URL("../skills/agent-comms/scripts/approve.py", import.meta.url).pathname;
     const run = (...a) => new Promise((ok) => { const p = spawn("python3", ["-B", A, ...a], { env: { ...process.env, COMMS_DIR: dir } }); let o = ""; p.stdout.on("data", (d) => (o += d)); p.on("close", (st) => ok({ st, o })); });
     assert.equal((await run("setup")).st, 0);
     const codeNow = () => new Promise((ok) => { const p = spawn("python3", ["-B", "-c", "import importlib.util,sys,time; s=importlib.util.spec_from_file_location('a',sys.argv[1]); a=importlib.util.module_from_spec(s); s.loader.exec_module(a); print(a.totp(open(sys.argv[2]).read().strip(), int(time.time()//30)))", A, join(dir, "owner-totp.key")]); let o = ""; p.stdout.on("data", (d) => (o += d)); p.on("close", () => ok(o.trim())); });
@@ -198,7 +200,6 @@ try {
   await t("five wrong codes end a request that has no passkey to fall back on", async () => {
     const d2 = mkdtempSync(join(tmpdir(), "approver2-"));
     const run = (script, ...a) => new Promise((ok) => { const p = spawn("python3", ["-B", script, ...a], { env: { ...process.env, COMMS_DIR: d2 } }); let o = "", e = ""; p.stdout.on("data", (d) => (o += d)); p.stderr.on("data", (d) => (e += d)); p.on("close", (st) => ok({ st, o, e })); });
-    const A = new URL("../skills/agent-comms/scripts/approve.py", import.meta.url).pathname;
     await run(B, "setup", base, "helper-c");
     await run(A, "setup");
     const out = (await run(B, "request", "codes only")).o;
@@ -212,6 +213,66 @@ try {
     const c = await run(B, "check", id);
     assert.equal(c.st, 1, c.o + c.e);
     assert.match(c.o, /^DENIED .*too many wrong codes/);
+  });
+  // a fresh agent with codes and a passkey, for the cases below
+  const d3 = mkdtempSync(join(tmpdir(), "approver3-"));
+  const r3 = (script, ...a) => new Promise((ok) => { const p = spawn("python3", ["-B", script, ...a], { env: { ...process.env, COMMS_DIR: d3 } }); let o = "", e = ""; p.stdout.on("data", (d) => (o += d)); p.stderr.on("data", (d) => (e += d)); p.on("close", (st) => ok({ st, o, e })); });
+  const codeAt = async (d) => (await r3("-c", "import importlib.util,sys,time; s=importlib.util.spec_from_file_location('a',sys.argv[1]); a=importlib.util.module_from_spec(s); s.loader.exec_module(a); print(a.totp(open(sys.argv[2]).read().strip(), int(time.time()//30)+int(sys.argv[3])))", A, join(d3, "owner-totp.key"), String(d))).o.trim();
+  const req3 = async (text) => { const r = await r3(B, "request", text), o = r.o; assert.match(o, /APPROVAL REQUEST/, r.e); return { id: o.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1], k: Buffer.from(o.match(/#(\S+)/)[1], "base64url") }; };
+  const code3 = (x, code) => postJson(`${base}/api/answer?id=${x.id}`, { decision: "approved", sealed: sealBox(x.k, { code }) });
+  await t("setup takes only a relay's address", async () => {
+    for (const u of ["https://relay.example/?source=invite", "https://relay.example/path", "http://relay.example", "ftp://x", "https://"])
+      assert.notEqual((await r3(B, "setup", u, "helper-d")).st, 0, u);
+    assert.equal((await r3(B, "setup", base + "/", "helper-d")).st, 0);
+    assert.equal(JSON.parse(readFileSync(join(d3, "approver.json"), "utf8")).url, base);
+    assert.equal((await r3(A, "setup")).st, 0);
+    assert.equal((await r3(B, "add-passkey", phone.code)).st, 0);
+  });
+  await t("two open requests each take a code: a newer one takes nothing from an older one", async () => {
+    const x = await req3("first"), y = await req3("second");
+    assert.equal((await code3(x, await codeAt(0))).status, 200);
+    const c = await r3(B, "check", x.id);
+    assert.equal(c.st, 0, c.o + c.e);
+    assert.equal((await code3(y, await codeAt(1))).status, 200);
+    const d = await r3(B, "check", y.id);
+    assert.equal(d.st, 0, d.o + d.e);
+  });
+  await t("the first answer that decides counts: a denial before an approval denies", async () => {
+    const x = await req3("ordered");
+    assert.equal((await postJson(`${base}/api/answer?id=${x.id}`, { decision: "denied" })).status, 200);
+    const p = openBox(x.k, (await (await fetch(`${base}/api/request?id=${x.id}`)).json()).box);
+    assert.equal((await approve(x.id, assertWith(phone, challengeOf(p)))).status, 200);
+    assert.match((await r3(B, "check", x.id)).o, /^DENIED/);
+  });
+  await t("a code that ran out before B saw it costs no try; a check that stopped after using a code approves on the next try", async () => {
+    const x = await req3("slow");
+    const f = join(d3, "approver-state.json"), st = JSON.parse(readFileSync(f, "utf8"));
+    st.open[x.id].t -= 200; writeFileSync(f, JSON.stringify(st)); // opened 200 s ago
+    assert.equal((await code3(x, await codeAt(-4))).status, 200); // a real code from two minutes ago
+    const c = await r3(B, "check", x.id);
+    assert.equal(c.st, 3, c.o + c.e);
+    assert.match(c.o, /had run out/);
+    assert.equal(JSON.parse(readFileSync(f, "utf8")).open[x.id].fails, 0);
+    const y = await req3("interrupted");
+    const af = join(d3, "approval.json"), ast = JSON.parse(readFileSync(af, "utf8"));
+    ast.remote = { ...(ast.remote || {}), [y.id]: ast.last_step }; writeFileSync(af, JSON.stringify(ast)); // what the stopped check left
+    assert.match((await r3(B, "check", y.id)).o, /^APPROVED [0-9a-f]{32}: interrupted/);
+  });
+  await t("a relay that cannot be reached is not a denial: check exits 2, wait keeps trying until its deadline", async () => {
+    const x = await req3("offline");
+    const cf = join(d3, "approver.json"), conf = readFileSync(cf, "utf8");
+    writeFileSync(cf, JSON.stringify({ ...JSON.parse(conf), url: "http://127.0.0.1:9" }));
+    assert.equal((await r3(B, "check", x.id)).st, 2);
+    const w = await r3(B, "wait", x.id, "1");
+    assert.equal(w.st, 3, w.o + w.e);
+    writeFileSync(cf, conf);
+  });
+  await t("a request too long for the relay is refused before anything is sent", async () => {
+    const big = `acpk1.${u64(randomBytes(1023))}.-7.${phone.code.split(".")[3]}`;
+    for (let i = 0; i < 3; i++) assert.equal((await r3(B, "add-passkey", big.replace(/^acpk1\.../, `acpk1.${"ABC"[i]}${"ABC"[i]}`))).st, 0);
+    const r = await r3(B, "request", "😀".repeat(2000));
+    assert.notEqual(r.st, 0);
+    assert.match(r.e, /too long for the relay/);
   });
   console.log(`server test passed: ${ok} checks`);
 } finally {

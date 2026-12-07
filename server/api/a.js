@@ -21,13 +21,13 @@ yes.onclick=async()=>{busy(true);say('');try{
   const c=await navigator.credentials.get({publicKey:{challenge:ch,rpId:location.hostname,userVerification:'required',timeout:120000,
     allowCredentials:(p.creds||[]).map(x=>({type:'public-key',id:u2b(x)}))}});
   const r=await post('/api/answer?id='+id,{decision:'approved',assertion:{id:c.id,clientDataJSON:b2u(c.response.clientDataJSON),authenticatorData:b2u(c.response.authenticatorData),signature:b2u(c.response.signature)}});
-  if(!r.ok)throw new Error(r.error);done('Approved. '+p.agent+' can go ahead with exactly this.');
+  if(!r.ok)throw new Error(r.error);done('Approval sent. '+p.agent+' checks your passkey\\'s signature against its own words and goes ahead only if it matches.');
 }catch(e){say(e.name==='NotAllowedError'?'Cancelled. Nothing was approved.':e.message,true);busy(false)}};
 no.onclick=async()=>{busy(true);const r=await post('/api/answer?id='+id,{decision:'denied'});
-  r.ok?done('Denied. '+p.agent+' will not do it.'):(say(r.error,true),busy(false))};
+  r.ok?done('Denial sent. '+p.agent+' stops, unless it had already accepted an approval for this.'):(say(r.error,true),busy(false))};
 cf.onsubmit=async e=>{e.preventDefault();const v=code.value.replace(/\\D/g,'');if(v.length!==6){say('The code is 6 digits.',true);return}
   busy(true);say('');const r=await post('/api/answer?id='+id,{decision:'approved',sealed:await sealBox(u2b(key),{code:v})});
-  r.ok?done('Code sent. '+p.agent+' checks it and goes ahead with exactly this if it is right.'):(say(r.error,true),busy(false))};`;
+  if(r.ok){code.value='';say('Code sent. '+p.agent+' checks it within seconds and goes ahead with exactly this if it is right. If nothing happens, '+p.agent+' may not be checking yet: send a fresh code later.')}else say(r.error,true);busy(false)};`;
 
 export function GET(request) {
   return page({

@@ -7,6 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 let chromium;
 try {
@@ -17,7 +18,7 @@ try {
 }
 for (const k of ["KV_REST_API_URL", "KV_REST_API_TOKEN", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "VERCEL"]) delete process.env[k];
 const dir = mkdtempSync(join(tmpdir(), "approver-browser-"));
-const scripts = new URL("../skills/agent-comms/scripts/", import.meta.url).pathname;
+const scripts = fileURLToPath(new URL("../skills/agent-comms/scripts/", import.meta.url));
 const py = (script, ...args) =>
   new Promise((ok) => {
     const p = spawn("python3", ["-B", join(scripts, script), ...args], { env: { ...process.env, COMMS_DIR: dir } });
@@ -55,7 +56,7 @@ try {
   assert.equal(await page.textContent("#text"), "deploy v0.4.0 to main");
   assert.ok(await page.isHidden("#cf"), "no code box without an authenticator on B");
   await page.click("#yes");
-  assert.match(await msg(), /^Approved\./);
+  assert.match(await msg(), /^Approval sent\./);
   let c = await py("approve_remote.py", "check", r.o.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1]);
   assert.equal(c.s, 0, c.o + c.e);
   console.log("ok: the page opens B's words and the passkey approves them; B verifies");
@@ -74,14 +75,17 @@ try {
   await page.fill("#code", code);
   await page.click("#send");
   assert.match(await msg(), /^Code sent\./);
+  assert.ok(await page.isVisible("#cf"), "the code form stays, for a fresh code if this one was wrong");
   c = await py("approve_remote.py", "check", r.o.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1]);
   assert.equal(c.s, 0, c.o + c.e);
   console.log("ok: the page seals the code and B accepts it");
 
+  r = await py("approve_remote.py", "request", "a live request");
+  link = r.o.match(/APPROVAL LINK for the owner: (\S+)/)[1];
   const broken = await ctx.newPage();
   await broken.goto(link.split("#")[0] + "#" + "A".repeat(43));
   await broken.waitForFunction(() => document.getElementById("msg").textContent.length > 0);
-  assert.match(await broken.textContent("#msg"), /no longer waiting|damaged/);
+  assert.match(await broken.textContent("#msg"), /damaged/);
   assert.deepEqual(errors, []);
   console.log("ok: a link with the wrong key shows an error, and no page script failed");
   console.log("browser test passed: 4 checks");
