@@ -22,7 +22,7 @@ export async function GET(request) {
   return page({
     title: "Approver passkey",
     host,
-    body: `<h1>Approver passkey</h1><p class="sub">${n ? `You have ${n} passkey${n > 1 ? "s" : ""}. Add another only for a device outside your iCloud Keychain.` : "Create the passkey you will approve agents' requests with. It is saved in your iCloud Keychain, so your iPhone, iPad and Mac all have it."}</p>
+    body: `<h1>Approver passkey</h1><p class="sub">${n ? `You have ${n} passkey${n > 1 ? "s" : ""}. Add another only for a device your passkey provider does not sync to.` : "Create the passkey you will approve agents' requests with. It syncs to your other devices through your passkey provider, such as iCloud Keychain or Google Password Manager."}</p>
 <div class="row"><button class="yes" id="add">${n ? "Add another passkey" : "Create passkey"}</button></div><p id="msg" class="msg" role="status"></p>`,
     script,
   });

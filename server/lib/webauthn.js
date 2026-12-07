@@ -1,5 +1,5 @@
 // Passkeys (WebAuthn) without dependencies: just enough CBOR to read a new passkey's public key, and the checks that
-// an assertion was made by that passkey, on this site, with the user verified (Face ID or Touch ID), over our challenge.
+// an assertion was made by that passkey, on this site, with the user verified (face, fingerprint or PIN), over our challenge.
 import { createHash, createPublicKey, verify } from "node:crypto";
 
 export const b64u = (buf) => Buffer.from(buf).toString("base64url");

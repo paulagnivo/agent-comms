@@ -1,5 +1,5 @@
 // The approval page the coordinator links to: /a/<id>/<link secret>. It shows the request's exact text from this
-// server, never from the agent that sent the link, and approves with the owner's passkey: Face ID or Touch ID signs a
+// server, never from the agent that sent the link, and approves with the owner's passkey: the passkey signs a
 // challenge built from that exact text.
 import { forLink, deny, approvalChallenge, approveWithPasskey, Refused } from "../lib/core.js";
 import { site } from "../lib/token.js";

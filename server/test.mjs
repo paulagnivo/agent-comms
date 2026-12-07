@@ -99,7 +99,7 @@ try {
     assert.equal((await fetch(req.link.replace(/[0-9a-f]{32}$/, "0".repeat(32)))).status, 404);
     assert.equal((await b("check", req.id)).status, 3);
   });
-  await t("refused: unknown passkey, wrong site, wrong origin, no Face ID, other text's challenge", async () => {
+  await t("refused: unknown passkey, wrong site, wrong origin, no user verification, other text's challenge", async () => {
     const ch = await pageChallenge(req.link);
     const other = await newRequest("something else");
     const chOther = await pageChallenge(other.link);

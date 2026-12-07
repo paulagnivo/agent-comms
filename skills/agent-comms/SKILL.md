@@ -62,8 +62,8 @@ Use this when an agent must not act on "the owner approved" relayed by another a
 
 ## Owner approval: in chat or by passkey link (approver server)
 Use this when the owner should be able to approve the exact wording. B sends the request straight to the owner's approver server (`server/` in this repository, deployed on Vercel by the owner), so no relaying agent can change it, and gives A one message for the owner with two ways to answer. The owner picks.
-- **In A's chat:** the owner replies `approve <id> <code>` with a code from their authenticator (Apple Passwords or Google Authenticator). B checks it with `approve.py` as above. Quick, but A relays the wording.
-- **By link:** the owner opens the link. The page shows B's exact words from the server, and the owner taps **Approve with passkey**; Face ID or Touch ID signs a challenge built from that exact text. The server signs the decision with B's key over a hash of the text, and B checks it against its own copy.
+- **In A's chat:** the owner replies `approve <id> <code>` with a code from their authenticator (Apple Passwords, Google Authenticator or any TOTP app). B checks it with `approve.py` as above. Quick, but A relays the wording.
+- **By link:** the owner opens the link. The page shows B's exact words from the server, and the owner taps **Approve with passkey**; their passkey (face, fingerprint or PIN) signs a challenge built from that exact text. The server signs the decision with B's key over a hash of the text, and B checks it against its own copy.
 
 1. Setup, once, on B: `scripts/approve_remote.py setup https://<approver> <agent-name>` prints a line like `{"helper-b": "<key>"}`. Show it to the owner only, in B's own output; the owner adds it to `AGENT_KEYS` in the Vercel project. Never send it through ntfy or another agent. For the in-chat way, also run `scripts/approve.py setup` (see above).
 2. B needs approval: `scripts/approve_remote.py request "what B will do"` prints the request id, the link, and `FOR THE OWNER (send this to A, word for word):` followed by the message. Send that message to A with `send.sh`.
