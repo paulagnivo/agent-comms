@@ -107,6 +107,27 @@ try {
     assert.notEqual(c.status, 0);
     assert.match(c.stderr, /does not verify/);
   });
+  await t("the approval link shows the exact text from the server and takes the code", async () => {
+    const out = (await b("request", 'restart <b>web</b> & "api"')).stdout;
+    const link = out.match(/APPROVAL LINK for the owner: (\S+)/)[1];
+    const id5 = out.match(/APPROVAL REQUEST ([0-9a-f]{16})/)[1];
+    const html = await (await fetch(link)).text();
+    assert.match(html, /restart &lt;b&gt;web&lt;\/b&gt; &amp; &quot;api&quot;/);
+    assert.match(html, /autocomplete="one-time-code"/);
+    assert.equal((await fetch(link.replace(/[0-9a-f]{32}$/, "0".repeat(32)))).status, 404);
+    const post = (fields) => fetch(link, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields) });
+    const bad = await post({ action: "approve", code: "000000" === code() ? "111111" : "000000" });
+    assert.equal(bad.status, 400);
+    let good = await post({ action: "approve", code: code(1) });
+    if (good.status !== 200) good = await post({ action: "approve", code: code(-1) });
+    assert.match(await good.text(), /Approved\./);
+    assert.match((await b("check", id5)).stdout, /^APPROVED/);
+    assert.equal((await fetch(link)).status, 404);
+    const id6out = (await b("request", "drop the cache")).stdout;
+    const r = await fetch(id6out.match(/APPROVAL LINK for the owner: (\S+)/)[1], { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "action=deny" });
+    assert.match(await r.text(), /Denied\./);
+    assert.match((await b("check", id6out.match(/APPROVAL REQUEST ([0-9a-f]{16})/)[1])).stdout, /^DENIED/);
+  });
   await t("five wrong codes deny the request", async () => {
     const id4 = (await b("request", "guarded")).stdout.match(/([0-9a-f]{16})/)[1];
     for (let i = 0; i < 5; i++) await call("approve", { id: id4, code: "12345" });

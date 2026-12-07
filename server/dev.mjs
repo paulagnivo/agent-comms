@@ -1,13 +1,15 @@
 // Local server for tests: routes like Vercel (api/*.js, plus the /mcp/:token rewrite). Not used in production.
 import http from "node:http";
 
-const routes = { "/api/mcp": "./api/mcp.js", "/api/request": "./api/request.js", "/api/status": "./api/status.js", "/api/setup": "./api/setup.js" };
+const routes = { "/api/mcp": "./api/mcp.js", "/api/request": "./api/request.js", "/api/status": "./api/status.js", "/api/setup": "./api/setup.js", "/api/a": "./api/a.js" };
 
 export function serve(port = 0) {
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, "http://localhost");
     const m = u.pathname.match(/^\/(mcp|setup)\/([^/]+)$/);
     if (m) { u.pathname = `/api/${m[1]}`; u.searchParams.set("token", decodeURIComponent(m[2])); }
+    const l = u.pathname.match(/^\/a\/([^/]+)\/([^/]+)$/);
+    if (l) { u.pathname = "/api/a"; u.searchParams.set("id", l[1]); u.searchParams.set("cap", l[2]); }
     const mod = routes[u.pathname] && (await import(routes[u.pathname]));
     const fn = mod?.[req.method];
     if (!fn) { res.writeHead(404).end(); return; }

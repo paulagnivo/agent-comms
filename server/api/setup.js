@@ -19,7 +19,8 @@ export async function POST(request) {
   if (!authorised(request)) return new Response("Not Found", { status: 404 });
   const secret = await createOwnerSecret();
   if (!secret) return page("<p>Already set up. Nothing was changed.</p>");
-  const link = `otpauth://totp/agent-comms%20approver?secret=${secret}&issuer=agent-comms%20approver&algorithm=SHA1&digits=6&period=30`;
+  const label = encodeURIComponent(`approver ${new URL(request.url).host}`); // the entry names the real site
+  const link = `otpauth://totp/${label}?secret=${secret}&issuer=${label}&algorithm=SHA1&digits=6&period=30`;
   return page(
     `<p>Tap to add it to your authenticator:</p><p><a class="btn" href="${link}">Add to authenticator</a></p><p>Or enter this setup key by hand (time-based, 6 digits):</p><p><code>${secret}</code></p><p>Then close this page. It will not be shown again.</p>`,
   );

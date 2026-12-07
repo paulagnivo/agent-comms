@@ -33,8 +33,9 @@ export async function createRequest(raw, sig) {
   if (!(await store.put(`nonce:${b.agent}:${b.nonce}`, 1, 2 * SKEW, { nx: true }))) throw new Refused("replayed request");
   if (typeof b.text !== "string" || !b.text.trim() || b.text.length > MAX_TEXT) throw new Refused(`text must be 1 to ${MAX_TEXT} characters`);
   const id = randomId();
-  await store.put(`req:${id}`, { id, agent: b.agent, text: b.text, created: Math.floor(Date.now() / 1000) }, REQUEST_TTL);
-  return { id, expires_in: REQUEST_TTL };
+  const cap = randomBytes(16).toString("hex"); // the link's secret: only whoever holds the link can open the page
+  await store.put(`req:${id}`, { id, agent: b.agent, text: b.text, cap, created: Math.floor(Date.now() / 1000) }, REQUEST_TTL);
+  return { id, link_path: `/a/${id}/${cap}`, expires_in: REQUEST_TTL };
 }
 
 /** GET /api/status?id=: {status: pending|expired} or the signed decision. Holds no secret: the text is not returned. */
@@ -49,7 +50,7 @@ export async function listPending() {
   const out = [];
   for (const k of await store.keys("req:")) {
     const r = await store.get(k);
-    if (r && !(await store.get(`dec:${r.id}`))) out.push(r);
+    if (r && !(await store.get(`dec:${r.id}`))) out.push({ id: r.id, agent: r.agent, text: r.text, created: r.created });
   }
   return out.sort((a, b) => a.created - b.created);
 }
@@ -84,6 +85,13 @@ export async function createOwnerSecret() {
   for (const x of bytes) bits += x.toString(2).padStart(8, "0");
   for (let i = 0; i < bits.length; i += 5) secret += alpha[parseInt(bits.slice(i, i + 5), 2)];
   return (await store.put("owner_totp", secret, 10 * 365 * 86400, { nx: true })) ? secret : null;
+}
+
+/** The request behind an approval link, if the link is right and it is still pending. */
+export async function forLink(id, cap) {
+  const r = await pending(id);
+  if (!/^[0-9a-f]{32}$/.test(String(cap)) || !safeEqualHex(r.cap, String(cap))) throw new Refused(`no pending request ${id}`);
+  return r;
 }
 
 export async function approve(id, code) {

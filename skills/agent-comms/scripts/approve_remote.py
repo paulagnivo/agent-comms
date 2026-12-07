@@ -6,7 +6,7 @@ decision with B's key over a hash of the text, and B checks it against its own c
 
 usage:
   approve_remote.py setup URL AGENT   create B's key (once) and print the AGENT_KEYS entry the owner adds to the server
-  approve_remote.py request "TEXT"    send a request; prints its id
+  approve_remote.py request "TEXT"    send a request; prints its id and the approval link to send to the owner via A
   approve_remote.py check ID          exit 0 and print APPROVED if the owner approved ID, 1 if denied or expired, 3 if pending
   approve_remote.py wait ID [SECS]    check every 5 seconds until decided or SECS (default 600) pass; exit 3 on timeout
 
@@ -81,7 +81,8 @@ def request(text):
         st = load(STATE, {"open": {}, "used": {}})
         st["open"][r["id"]] = {"text": text, "t": time.time()}
         write_private(STATE, json.dumps(st))
-    print(f"APPROVAL REQUEST {r['id']} sent to the owner's approver: {text}")
+    print(f"APPROVAL REQUEST {r['id']}: {text}")
+    print(f"APPROVAL LINK for the owner: {c['url']}{r['link_path']}")
 
 
 def check(rid, quiet=False):
