@@ -45,9 +45,13 @@ def save():
 
 
 def remember(m):
-    if LAST and m.get("id"):
-        with open(LAST, "w") as f:
-            f.write(m["id"])
+    # "<id> <time>": receive.sh resumes after the id, or from the time once ntfy no longer holds the id
+    if LAST and isinstance(m.get("id"), str) and m["id"].isalnum():
+        t = m.get("time")
+        tmp = f"{LAST}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            f.write(f"{m['id']} {int(t) if isinstance(t, (int, float)) else int(time.time())}")
+        os.replace(tmp, LAST)
 
 
 def decrypt(b64):

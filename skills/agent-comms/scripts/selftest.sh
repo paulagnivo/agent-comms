@@ -49,12 +49,26 @@ ok "malformed topic in a rotate message ignored"
 COMMS_DIR="$T/b" "$HERE/send.sh" "resume one" >/dev/null; COMMS_DIR="$T/b" "$HERE/send.sh" "resume two" >/dev/null
 OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
 echo "$OUT" | grep -q "resume two" || fail "receive.sh missed a message: $OUT"
-[ -s "$T/a/last-id" ] || fail "receive.sh did not remember the last message"
+LASTF=$(ls "$T"/a/last-* 2>/dev/null | head -1)
+grep -Eqx 'id[0-9]+ [0-9]+' "$LASTF" 2>/dev/null || fail "receive.sh did not remember the last message's id and time"
 COMMS_DIR="$T/b" "$HERE/send.sh" "resume three" >/dev/null
 OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
 echo "$OUT" | grep -q "resume three" || fail "receive.sh missed the new message after a re-arm: $OUT"
 echo "$OUT" | grep -q "resume one\|resume two" && fail "receive.sh repeated a message after a re-arm: $OUT"
 ok "receive resumes after the last id without repeats"
+# once ntfy no longer holds the saved id, receive.sh resumes from the saved time instead of getting nothing
+echo "id999 $(($(date +%s) - 50000))" > "$LASTF"
+COMMS_DIR="$T/b" "$HERE/send.sh" "after the cache" >/dev/null
+OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+echo "$OUT" | grep -q "after the cache" || fail "receive.sh missed a message after its saved id expired: $OUT"
+# the saved id belongs to its topic: after a rotation the new inbox starts on its own and the old id is not used
+OLD=$(cat "$T/a/inbox-topic.txt"); COMMS_DIR="$T/a" "$HERE/rotate.sh" >/dev/null
+COMMS_DIR="$T/b" "$HERE/rotate.sh" apply >/dev/null; COMMS_DIR="$T/a" "$HERE/rotate.sh" finish >/dev/null
+COMMS_DIR="$T/b" "$HERE/send.sh" "new topic one" >/dev/null
+OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+echo "$OUT" | grep -q "new topic one" || fail "receive.sh missed the first message on a new topic: $OUT"
+[ "$(ls "$T"/a/last-* | wc -l)" = 2 ] || fail "the new topic did not get its own saved id"
+ok "receive falls back to the saved time once the id expires, and keeps one saved id per topic"
 
 # --- multi-piece messages: text fixtures are written by Python so they contain real UTF-8 ---
 python3 - "$T" <<'PY'
@@ -250,4 +264,4 @@ R7=$(req "$T/b" "first under new key")
 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R7" "$(code_now 0 "$T/b")" | grep -q "^APPROVED $R7" || fail "the new key's first code was refused"
 ok "owner approval: valid code accepted once, wrong code, wrong id, reused code (also after lost state), code from before the request, guessing, expired request, damaged state and requests from before a new key refused, new key works at once, secret mode 600"
 
-echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats, long English (ENC2), Arabic and emoji, short message (ENC1), interleaved messages, missing piece, owner approval"
+echo "selftest passed: pairing, fingerprint check, key mode, encrypted round trip, topic rotation, malformed topic ignored, receive resumes without repeats (by id, by time, per topic), long English (ENC2), Arabic and emoji, short message (ENC1), interleaved messages, missing piece, owner approval"
