@@ -82,7 +82,7 @@ try {
   });
   await t("B setup; requests wait for a passkey; bad codes are refused", async () => {
     assert.equal((await b("setup", base, "helper-b")).status, 0);
-    assert.match((await b("request", "too early")).stderr, /no passkey yet/);
+    assert.match((await b("request", "too early")).stderr, /no way to approve yet/);
     assert.notEqual((await b("add-passkey", "acpk1.AAAA.-7.AAAA")).status, 0);
     assert.notEqual((await b("add-passkey", phone.code.replace(/.{8}$/, "AAAAAAAA"))).status, 0, "point not on the curve");
     const r = await b("add-passkey", phone.code);
@@ -143,16 +143,29 @@ try {
     for (let i = 0; i < 10; i++) assert.equal((await postJson(`${base}/api/answer?id=${x.id}`, { decision: "approved", assertion: assertWith(stranger, "x") })).status, 200);
     assert.equal((await postJson(`${base}/api/answer?id=${x.id}`, { decision: "denied" })).status, 409);
   });
-  await t("with an authenticator set up on B, the owner gets both ways in one message", async () => {
+  await t("authenticator codes travel through the relay too; B checks them; wrong or reused codes fail", async () => {
     const A = new URL("../skills/agent-comms/scripts/approve.py", import.meta.url).pathname;
     const run = (...a) => new Promise((ok) => { const p = spawn("python3", ["-B", A, ...a], { env: { ...process.env, COMMS_DIR: dir } }); let o = ""; p.stdout.on("data", (d) => (o += d)); p.on("close", (st) => ok({ st, o })); });
     assert.equal((await run("setup")).st, 0);
+    const codeNow = () => new Promise((ok) => { const p = spawn("python3", ["-B", "-c", "import importlib.util,sys,time; s=importlib.util.spec_from_file_location('a',sys.argv[1]); a=importlib.util.module_from_spec(s); s.loader.exec_module(a); print(a.totp(open(sys.argv[2]).read().strip(), int(time.time()//30)))", A, join(dir, "owner-totp.key")]); let o = ""; p.stdout.on("data", (d) => (o += d)); p.on("close", () => ok(o.trim())); });
     const x = await newRequest("ship the release");
     const msg = x.out.split("FOR THE OWNER (send this to A, word for word):\n")[1];
-    assert.match(msg, /^helper-b asks for your approval: ship the release\n– in this chat: reply  approve [0-9a-f]{4} <code from your authenticator>\n– or with your passkey, seeing helper-b's exact words: http\S+\/a\/[0-9a-f]{32}#[A-Za-z0-9_-]{43}\n$/);
-    const chatId = msg.match(/approve ([0-9a-f]{4})/)[1];
-    const code = (await new Promise((ok) => { const p = spawn("python3", ["-B", "-c", "import importlib.util,sys,time; s=importlib.util.spec_from_file_location('a',sys.argv[1]); a=importlib.util.module_from_spec(s); s.loader.exec_module(a); print(a.totp(open(sys.argv[2]).read().strip(), int(time.time()//30)+1))", A, join(dir, "owner-totp.key")]); let o = ""; p.stdout.on("data", (d) => (o += d)); p.on("close", () => ok(o.trim())); }));
-    assert.match((await run("check", chatId, code)).o, /^APPROVED [0-9a-f]{4}: ship the release/);
+    assert.match(msg, /^helper-b asks for your approval – open the link to see its exact words and approve: http\S+\/a\/[0-9a-f]{32}#[A-Za-z0-9_-]{43}\n$/);
+    assert.ok(!/in this chat/.test(x.out));
+    const { p } = await openLink(x.link);
+    assert.equal(p.totp, true);
+    const answer = (code) => postJson(`${base}/api/answer?id=${x.id}`, { decision: "approved", code });
+    assert.equal((await answer("12345")).status, 400);
+    const good = await codeNow();
+    assert.equal((await answer(good === "000000" ? "111111" : "000000")).status, 200);
+    assert.equal((await b("check", x.id)).status, 3, "a wrong code approves nothing");
+    assert.equal((await answer(good)).status, 200);
+    const c = await b("check", x.id);
+    assert.equal(c.status, 0, c.stdout + c.stderr);
+    assert.match(c.stdout, /^APPROVED [0-9a-f]{32}: ship the release/);
+    const y = await newRequest("second release");
+    assert.equal((await postJson(`${base}/api/answer?id=${y.id}`, { decision: "approved", code: good })).status, 200);
+    assert.equal((await b("check", y.id)).status, 3, "a used code approves nothing");
   });
   console.log(`server test passed: ${ok} checks`);
 } finally {

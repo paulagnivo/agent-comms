@@ -32,6 +32,7 @@ main{max-width:30rem;margin:0 auto;padding:24px 16px 40px}h1{font-size:24px;line
 .row{display:flex;gap:10px}button{flex:1;min-height:50px;font:600 17px -apple-system,system-ui,sans-serif;border-radius:12px;border:0;cursor:pointer}
 .yes{background:#0b1f4b;color:#fff;flex:2}.no{background:transparent;color:var(--ink);border:2px solid var(--line)}button:disabled{opacity:.5}
 :focus-visible{outline:3px solid #e0115f;outline-offset:2px}.msg{min-height:1.5em;margin:14px 0 0;font-weight:600}.bad{color:var(--bad)}
+input{flex:1.5;min-width:0;min-height:50px;font:600 20px ui-monospace,monospace;letter-spacing:.1em;text-align:center;border-radius:12px;border:2px solid var(--line);background:var(--panel);color:var(--ink)}form{margin:0 0 14px}label{display:block;margin:0 0 6px}
 .note{color:var(--mute);font-size:14px;margin-top:22px}.big{font-size:22px;font-weight:700}
 </style></head><body><main>${body}<p class="note">Your passkey only works on <b>${esc(host)}</b>, so a look-alike site cannot use it.</p></main>${script ? `<script nonce="${nonce}">{${clientLib}\n${script}}</script>` : ""}</body></html>`,
     {

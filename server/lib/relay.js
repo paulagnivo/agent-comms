@@ -45,14 +45,17 @@ export async function getRequest(id) {
   return r;
 }
 
-/** POST /api/answer?id= {decision: "approved", assertion} or {decision: "denied"}: keep it for B. */
+/** POST /api/answer?id= {decision: "approved", assertion}, {decision: "approved", code} or {decision: "denied"}: keep it for B. */
 export async function addAnswer(request, id) {
   await limit(request);
   await getRequest(id);
   const b = await body(request, MAX_ANSWER);
   let a;
   if (b?.decision === "denied") a = { decision: "denied" };
-  else if (b?.decision === "approved" && b.assertion && typeof b.assertion === "object") {
+  else if (b?.decision === "approved" && typeof b.code === "string") {
+    if (!/^[0-9]{6}$/.test(b.code)) throw new Refused("the code is 6 digits");
+    a = { decision: "approved", code: b.code };
+  } else if (b?.decision === "approved" && b.assertion && typeof b.assertion === "object") {
     const { id: cid, clientDataJSON, authenticatorData, signature } = b.assertion;
     if (![cid, clientDataJSON, authenticatorData, signature].every((v) => typeof v === "string" && /^[A-Za-z0-9_-]+$/.test(v))) throw new Refused("bad assertion");
     a = { decision: "approved", assertion: { id: cid, clientDataJSON, authenticatorData, signature } };

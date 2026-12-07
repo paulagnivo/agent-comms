@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Owner approval by passkey, through a relay (server/ in this repository), run by the agent that acts (B).
+"""Owner approval through a relay (server/ in this repository), run by the agent that acts (B).
 B encrypts its request with a fresh key that travels only in the link's #fragment, so the relay cannot read it. The
-owner opens the link, reads B's exact words and approves with their passkey, which signs a challenge built from those
-words. B checks the signature itself, with the passkey's public key the owner gave it at setup: the relay holds no
+owner opens the link, reads B's exact words and approves either with their passkey, which signs a challenge built from
+those words, or with a code from their authenticator (approve.py's secret). B checks both itself: the relay holds no
 keys and decides nothing, so anyone can use a shared relay, or deploy their own.
 
 usage:
@@ -285,41 +285,40 @@ def add_passkey(code):
     print(f"Passkey added ({len(have)} in all). Requests from this agent can now be approved with it.")
 
 
+APPROVE_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "approve.py")
+
+
+def approve_py(*args):
+    return subprocess.run([sys.executable, APPROVE_PY, *args], capture_output=True, text=True, env={**os.environ, "COMMS_DIR": D})
+
+
 def request(text):
     c = conf()
-    if not c.get("passkeys"):
-        sys.exit("refused: no passkey yet; the owner sets one up first (approve_remote.py setup prints how)")
+    totp = os.path.exists(os.path.join(D, "owner-totp.key"))
+    if not c.get("passkeys") and not totp:
+        sys.exit("refused: no way to approve yet; the owner sets up a passkey (approve_remote.py setup prints how) or an authenticator (approve.py setup)")
     if not text.strip() or len(text) > 2000:
         sys.exit("refused: text must be 1 to 2000 characters")
     k, nonce = secrets.token_bytes(32), secrets.token_hex(16)
-    payload = {"v": 2, "agent": c["agent"], "text": text, "nonce": nonce, "creds": [p["id"] for p in c["passkeys"]], "t": int(time.time())}
+    payload = {"v": 2, "agent": c["agent"], "text": text, "nonce": nonce, "creds": [p["id"] for p in c.get("passkeys", [])], "totp": totp, "t": int(time.time())}
     r = http("POST", c["url"] + "/api/request", json.dumps({"box": seal(k, json.dumps(payload).encode())}).encode())
     if not r or not re.fullmatch(r"[0-9a-f]{32}", str(r.get("id"))):
         sys.exit("refused: the relay gave no request id")
     rid = r["id"]
+    code_id = None
+    if totp:  # an approve.py request, checked when the owner's code arrives through the relay
+        m = re.search(r"^APPROVAL REQUEST ([0-9a-f]+):", approve_py("request", text).stdout, re.M)
+        code_id = m and m.group(1)
     with locked():
         st = load(STATE, {"open": {}, "used": {}})
-        st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time()}
+        st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "code_id": code_id, "seen": 0}
         st["open"] = {i: o for i, o in st["open"].items() if time.time() - o["t"] < 2 * REQUEST_TTL}
         write_private(STATE, json.dumps(st))
     link = f"{c['url']}/a/{rid}#{b64u(k)}"
     print(f"APPROVAL REQUEST {rid}: {text}")
     print(f"APPROVAL LINK for the owner: {link}")
-    # The in-chat way: a TOTP request of approve.py, if the owner has set one up on this agent.
-    chat = None
-    if os.path.exists(os.path.join(D, "owner-totp.key")):
-        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "approve.py"), "request", text],
-                             capture_output=True, text=True, env={**os.environ, "COMMS_DIR": D}).stdout
-        m = re.search(r"^APPROVAL REQUEST ([0-9a-f]+):", out, re.M)
-        chat = m and m.group(1)
-    who = c["agent"]
     print("FOR THE OWNER (send this to A, word for word):")
-    if chat:
-        print(f"{who} asks for your approval: {text}\n"
-              f"– in this chat: reply  approve {chat} <code from your authenticator>\n"
-              f"– or with your passkey, seeing {who}'s exact words: {link}")
-    else:
-        print(f"{who} asks for your approval – see its exact words and approve with your passkey: {link}")
+    print(f"{c['agent']} asks for your approval – open the link to see its exact words and approve: {link}")
 
 
 def check(rid, quiet=False):
@@ -333,6 +332,21 @@ def check(rid, quiet=False):
     d = http("GET", c["url"] + "/api/answer?" + urllib.parse.urlencode({"id": rid})) or {"answers": [], "open": False}
     answers = d.get("answers") if isinstance(d.get("answers"), list) else []
     approved = any(isinstance(a, dict) and a.get("decision") == "approved" and _safe_verify(a.get("assertion"), c, mine) for a in answers)
+    if not approved and mine.get("code_id"):
+        # Codes go to approve.py once each, in order: it checks the code, keeps each code single-use and closes the
+        # request after too many wrong ones.
+        for n, a in enumerate(answers):
+            if n < mine.get("seen", 0) or not isinstance(a, dict) or a.get("decision") != "approved" or "code" not in a:
+                continue
+            r = approve_py("check", mine["code_id"], str(a["code"]))
+            if r.returncode == 0:
+                approved = True
+                break
+        with locked():
+            st = load(STATE, {"open": {}, "used": {}})
+            if rid in st["open"]:
+                st["open"][rid]["seen"] = len(answers) if not approved else n + 1
+                write_private(STATE, json.dumps(st))
     denied = any(isinstance(a, dict) and a.get("decision") == "denied" for a in answers)
     expired = not d.get("open") or time.time() - mine["t"] > REQUEST_TTL
     if not (approved or denied or expired):
