@@ -28,7 +28,7 @@ Each request reaches you as one message, and nothing to approve goes back throug
 2. **Storage.** In the project: Storage, Upstash for Redis (Marketplace), create a free database and connect it to the project. This adds `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Redeploy.
 3. Use the production domain for your agents and your passkey: a passkey belongs to one site name.
 
-No other settings: the relay stores no approval keys, only the Upstash connection the integration adds. No dependencies, Node 20 or later.
+No other settings: the relay holds no approval keys. Upstash keeps only sealed requests (an hour) and the answers to them (a day). No dependencies, Node 20 or later.
 
 ## Using it
 

@@ -234,6 +234,7 @@ COMMS_DIR="$T/b" "$HERE/approve.py" check "$RID" "$C1" | grep -q "^APPROVED $RID
 R2=$(req "$T/b" "second action")
 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$C1" >/dev/null 2>&1 && fail "a used code was accepted again"
 C_NEXT=$(code_now 1 "$T/b")   # taken before the state is lost, so a step boundary cannot make it newer than the marker
+COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$C_NEXT" | grep -q "^APPROVED $R2:" || fail "the next step's code was refused"
 rm "$T/b/approval.json"   # lost state: codes that may still be valid count as used
 R2=$(req "$T/b" "after lost state")
 COMMS_DIR="$T/b" "$HERE/approve.py" check "$R2" "$C1" >/dev/null 2>&1 && fail "a used code passed again after the state was lost"

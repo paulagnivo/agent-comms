@@ -203,7 +203,12 @@ try {
     await run(A, "setup");
     const out = (await run(B, "request", "codes only")).o;
     const id = out.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1], k = Buffer.from(out.match(/#(\S+)/)[1], "base64url");
-    for (let i = 0; i < 5; i++) await postJson(`${base}/api/answer?id=${id}`, { decision: "approved", sealed: sealBox(k, { code: String(100000 + i) }) });
+    // wrong for sure: none of the codes approve.py could accept now or in the next minute
+    const near = (await run("-c", "import importlib.util,sys,time; s=importlib.util.spec_from_file_location('a',sys.argv[1]); a=importlib.util.module_from_spec(s); s.loader.exec_module(a); k=open(sys.argv[2]).read().strip(); n=int(time.time()//30); print(' '.join(a.totp(k, n+d) for d in range(-2, 4)))", A, join(d2, "owner-totp.key"))).o.split(/\s+/);
+    assert.equal(near.filter((c) => /^\d{6}$/.test(c)).length, 6);
+    const wrong = [];
+    for (let v = 100000; wrong.length < 5; v++) if (!near.includes(String(v))) wrong.push(String(v));
+    for (const code of wrong) await postJson(`${base}/api/answer?id=${id}`, { decision: "approved", sealed: sealBox(k, { code }) });
     const c = await run(B, "check", id);
     assert.equal(c.st, 1, c.o + c.e);
     assert.match(c.o, /^DENIED .*too many wrong codes/);
