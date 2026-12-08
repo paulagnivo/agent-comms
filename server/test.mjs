@@ -312,10 +312,12 @@ try {
     writeFileSync(af, "{broken");
     const yr = await r3(B, "request", "opened while damaged");
     assert.match(yr.e, /codes are off for this request/);
-    const y = { id: yr.o.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1] };
+    const y = { id: yr.o.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1], k: Buffer.from(yr.o.match(/#(\S+)/)[1], "base64url") };
+    assert.equal(openBox(y.k, (await (await fetch(`${base}/api/request?id=${y.id}`)).json()).box).totp, false, "the page offers no code");
     const ast2 = JSON.parse(keep); ast2.remote = { ...(ast2.remote || {}), [y.id]: 1 }; writeFileSync(af, JSON.stringify(ast2));
     const cy = await r3(B, "check", y.id);
-    assert.doesNotMatch(cy.o, /^APPROVED/, cy.o + cy.e);
+    assert.equal(cy.st, 3, cy.o + cy.e); // still pending: the record does not approve it
+    assert.match(cy.o, /^PENDING/, cy.o + cy.e);
     writeFileSync(af, keep);
   });
   await t("codes end with APPROVAL_WINDOW (EXPIRED, not a wrong-code denial) and with a replaced authenticator key", async () => {
