@@ -381,7 +381,9 @@ def request(text):
     codes_off = ""
     if totp:
         try:
-            approve_module().load_state()
+            ap0 = approve_module()
+            with ap0.Locked():  # load_state may write approval.json; never beside an approve.py under its lock
+                ap0.load_state()
         except SystemExit as e:
             # damaged approval.json: a reused id cannot be checked against it, so this request never takes a code, even
             # once the file is repaired (a record there for that id would otherwise approve these words); the page offers none
