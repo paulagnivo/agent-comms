@@ -321,10 +321,16 @@ try {
     assert.equal(c.st, 1, c.o + c.e);
     assert.match(c.o, /^EXPIRED .*APPROVAL_WINDOW/);
     const o2 = (await r4({}, B, "request", "old key")).o, id2 = o2.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1];
+    const o3 = (await r4({}, B, "request", "stopped, then key replaced")).o, id3 = o3.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1];
     await r4({ FORCE: "1" }, A, "setup");
+    const af = join(d4, "approval.json"), ast = JSON.parse(readFileSync(af, "utf8"));
+    ast.remote = { ...(ast.remote || {}), [id3]: 1 }; writeFileSync(af, JSON.stringify(ast)); // a record left before the key changed
     const d = await r4({}, B, "check", id2);
     assert.equal(d.st, 1, d.o + d.e);
     assert.match(d.o, /^EXPIRED .*key was replaced/);
+    const d3r = await r4({}, B, "check", id3);
+    assert.equal(d3r.st, 1, d3r.o + d3r.e); // the old record does not approve under the new key
+    assert.match(d3r.o, /^EXPIRED .*key was replaced/);
   });
   console.log(`server test passed: ${ok} checks`);
 } finally {

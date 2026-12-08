@@ -456,9 +456,10 @@ def check(rid, quiet=False, shown=None):
                 ast = ap.load_state()
             except SystemExit as e:
                 note = f"codes are off until approval.json is fixed ({e}); a passkey still works"
-        outcome = "approved" if ast and rid in ast.get("remote", {}) else None  # a check that stopped after using the code
         expired = not d.get("open") or time.time() - mine["t"] > REQUEST_TTL
         replaced = bool(totp) and mine.get("kfp", "") != key_fp()  # the authenticator key was replaced since
+        # a check that stopped after using the code: approved, unless the key has been replaced since
+        outcome = "approved" if ast and rid in ast.get("remote", {}) and not replaced else None
         window_over = time.time() - mine["t"] > code_window()
         codes_open = bool(totp) and ast is not None and not replaced and not window_over and mine.get("fails", 0) < ap.TRIES
         for n, a in enumerate(answers):  # the first answer that decides, in the order the owner gave them

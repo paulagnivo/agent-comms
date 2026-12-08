@@ -45,6 +45,7 @@ def save():
 
 
 CACHE = int(os.environ.get("NTFY_CACHE", "43200"))       # how long ntfy keeps a message
+LEGACY = os.environ.get("LEGACY_LAST")                    # receive.sh sets it to last-id
 MAX_SEEN = 10000                                          # ids remembered at most
 
 
@@ -78,6 +79,10 @@ def remember(m):
         with open(tmp, "w") as f:
             f.write("".join(f"{i} {ti}\n" for i, ti in [(m["id"], t)] + [e for e in keep[::-1] if e[0] != m["id"]]))
         os.replace(tmp, LAST)
+        if LEGACY:  # last-id, as receive.sh before 0.4.0 reads it, so going back resumes from here too
+            with open(f"{LEGACY}.{os.getpid()}.tmp", "w") as f:
+                f.write(m["id"])
+            os.replace(f"{LEGACY}.{os.getpid()}.tmp", LEGACY)
 
 
 SEEN = _saved() if LAST else {}

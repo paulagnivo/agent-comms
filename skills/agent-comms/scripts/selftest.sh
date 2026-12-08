@@ -121,7 +121,8 @@ COMMS_DIR="$T/b" "$HERE/rotate.sh" apply >/dev/null; COMMS_DIR="$T/a" "$HERE/rot
 COMMS_DIR="$T/b" "$HERE/send.sh" "new topic one" >/dev/null
 OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
 echo "$OUT" | grep -q "new topic one" || fail "receive.sh missed the first message on a new topic: $OUT"
-[ "$(ls "$T"/a/last-* | wc -l)" = 2 ] || fail "the new topic did not get its own saved id"
+[ "$(ls "$T"/a/last-* | grep -vc last-id)" = 2 ] || fail "the new topic did not get its own saved id"
+[ -s "$T/a/last-id" ] || fail "receive.sh did not keep last-id for a receiver from before 0.4.0"
 ok "receive falls back to the saved time once the id expires, and keeps one saved id per topic"
 
 # --- multi-piece messages: text fixtures are written by Python so they contain real UTF-8 ---

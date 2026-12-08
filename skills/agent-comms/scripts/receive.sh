@@ -36,7 +36,7 @@ except (OSError, ValueError, IndexError):
         pass
     sys.exit()
 print(mid if mid.isalnum() and time.time() - t < int(sys.argv[2]) - 600 else t)' "$LAST" "${NTFY_CACHE:-43200}" "$D/last-id" "$D/inbox-topic.txt")
-  curl -sN "$BASE/$T/json?since=${S:-${SINCE:-1m}}" | python3 -u "$(dirname "$0")/monitor.py" "$D/my.key" "$LAST" "$D/pending-$H.json"
+  curl -sN "$BASE/$T/json?since=${S:-${SINCE:-1m}}" | LEGACY_LAST="$D/last-id" python3 -u "$(dirname "$0")/monitor.py" "$D/my.key" "$LAST" "$D/pending-$H.json"
   [ -n "${ONCE:-}" ] && exit 0
   sleep "${RECONNECT_DELAY:-3}"
 done
