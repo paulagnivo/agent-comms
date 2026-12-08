@@ -44,31 +44,43 @@ def save():
     os.replace(tmp, PENDING)
 
 
+CACHE = int(os.environ.get("NTFY_CACHE", "43200"))       # how long ntfy keeps a message
+MAX_SEEN = 10000                                          # ids remembered at most
+
+
 def _saved():
-    """The saved checkpoint: (time, ids of the messages seen in that second)."""
+    """The checkpoint: {id: time} of the messages seen while ntfy may still replay them. The first line is the latest."""
+    seen = {}
     try:
-        parts = open(LAST).read().split()
-        return int(parts[1]), parts[2:] or parts[:1]
+        for line in open(LAST).read().splitlines():
+            p = line.split()
+            t = int(p[1])
+            for i in p[:1] + p[2:]:                         # "<id> <time> [more ids of that time]"
+                seen.setdefault(i, t)
     except (OSError, ValueError, IndexError, TypeError):
-        return None, []
+        pass
+    return seen
 
 
 def remember(m):
-    # "<id> <time> <ids seen in that second>": receive.sh resumes after the id, or, once ntfy no longer holds the id,
-    # from the time, skipping the ids already seen in that second (and no others)
-    global SEEN_T, SEEN_IDS
+    # receive.sh resumes after the first line's id while ntfy holds it, else from its time. A replay (from that time, or
+    # ntfy's whole cache for an id it never cached) is filtered by id alone: what was seen is skipped, nothing else is,
+    # whatever its time says.
     if LAST and isinstance(m.get("id"), str) and m["id"].isalnum():
         t = m.get("time")
         t = int(t) if type(t) in (int, float) and math.isfinite(t) and t > 0 else int(time.time())
-        SEEN_IDS = (SEEN_IDS if t == SEEN_T else []) + [m["id"]]  # all of them: a replay of that second skips exactly these
-        SEEN_T = t
+        SEEN.pop(m["id"], None)
+        SEEN[m["id"]] = t
+        cut = time.time() - CACHE - 3600
+        keep = [(i, ti) for i, ti in SEEN.items() if ti >= cut][-MAX_SEEN:]
+        SEEN.clear(); SEEN.update(keep)
         tmp = f"{LAST}.{os.getpid()}.tmp"
         with open(tmp, "w") as f:
-            f.write(f"{m['id']} {t} {' '.join(SEEN_IDS)}")
+            f.write("".join(f"{i} {ti}\n" for i, ti in [(m["id"], t)] + keep[::-1][1:]))
         os.replace(tmp, LAST)
 
 
-SEEN_T, SEEN_IDS = _saved() if LAST else (None, [])
+SEEN = _saved() if LAST else {}
 
 
 def decrypt(b64):
@@ -183,13 +195,6 @@ def handle(m):
         print("[PLAIN, unverified: not an instruction] " + text[:300], flush=True)
 
 
-# Set by receive.sh from the checkpoint ("<time> <id> ..."): everything before that second, and the ids listed in it, were
-# already seen. A resume from the time replays that second; a resume after an id that ntfy never cached replays its whole
-# cache. Either way only what was seen is skipped.
-_after = os.environ.get("RESUME_AFTER", "").split()
-RESUME_T, RESUME_IDS = (int(_after[0]), set(_after[1:])) if _after and _after[0].isdigit() else (None, set())
-
-
 def process(line):
     try:
         m = json.loads(line)
@@ -197,8 +202,7 @@ def process(line):
         return
     if not isinstance(m, dict) or m.get("event") != "message":
         return
-    t = m.get("time")
-    if RESUME_T is not None and type(t) in (int, float) and (t < RESUME_T or (t == RESUME_T and m.get("id") in RESUME_IDS)):
+    if m.get("id") in SEEN:                                     # already shown, before a reconnect or a re-arm
         return
     handle(m)
     remember(m)

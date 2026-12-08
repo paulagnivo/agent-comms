@@ -163,6 +163,10 @@ try {
     const r = await b("request", "anything");
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /is damaged/);
+    writeFileSync(f, JSON.stringify({ open: {}, used: { ["a".repeat(32)]: { t: 0, outcome: true } } })); // a decision without a known outcome
+    const c = await b("check", "a".repeat(32));
+    assert.notEqual(c.status, 0);
+    assert.match(c.stderr, /is damaged/);
     writeFileSync(f, keep);
   });
   await t("ten answers at most per request", async () => {

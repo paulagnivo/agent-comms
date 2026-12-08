@@ -80,7 +80,7 @@ def num(v):
 def state():
     st = load(STATE, {"open": {}, "used": {}})
     o, u = st.get("open"), st.get("used")
-    ok = isinstance(o, dict) and isinstance(u, dict) and all(num(v) or (isinstance(v, dict) and num(v.get("t"))) for v in u.values()) and all(
+    ok = isinstance(o, dict) and isinstance(u, dict) and all(num(v) or (isinstance(v, dict) and num(v.get("t")) and v.get("outcome") in ("approved", "denied", "expired")) for v in u.values()) and all(
         isinstance(r, dict) and isinstance(r.get("text"), str) and isinstance(r.get("nonce"), str) and num(r.get("t"))
         and isinstance(r.get("totp", False), bool) and isinstance(r.get("kfp", ""), str) and isinstance(r.get("creds", []), list) and all(isinstance(i, str) for i in r.get("creds", []))
         and type(r.get("seen", 0)) is int and type(r.get("fails", 0)) is int and isinstance(r.get("key", ""), str) for r in o.values())
