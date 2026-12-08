@@ -24,7 +24,9 @@ Two agents often share nothing but the internet. A public ntfy topic can be read
 All private state lives in `COMMS_DIR` (default `~/.agent-comms`): `my.key`, `inbox-topic.txt`, `peer-topic.txt`, `peer.pub`, and `pending-*.json` (one per inbox topic: pieces of a message still waiting for the rest), each mode 600. Never commit, paste or print those files. Nothing in this repository is secret.
 
 ## Approving actions from your phone
-When agent A relays your approval to agent B, B can check it really came from you with a code from your authenticator app (Google Authenticator, 1Password and similar). Once, on B: `scripts/approve.py setup`, and add the printed link or key to your authenticator; never send it through another agent. When B needs approval it runs `scripts/approve.py request "deploy v0.3.0 to main"` and sends the printed `APPROVAL REQUEST 7f3a: ...` line via A; you reply through A with `approve 7f3a 482913`, and B runs `scripts/approve.py check 7f3a 482913`. A code works once, for that request only, within 10 minutes. See "Owner approval" in `skills/agent-comms/SKILL.md`.
+When agent A relays your approval to agent B, B can check it really came from you with a code from your authenticator app (Google Authenticator, 1Password and similar). Once, on B: `scripts/approve.py setup`, and add the printed link or key to your authenticator; never send it through another agent. When B needs approval it runs `scripts/approve.py request "deploy v0.4.0 to main"` and sends the printed `APPROVAL REQUEST 7f3a: ...` line via A; you reply through A with `approve 7f3a 482913`, and B runs `scripts/approve.py check 7f3a 482913`. A code works once, for that request only, within 10 minutes. See "Owner approval" in `skills/agent-comms/SKILL.md`.
+
+To approve the exact wording, use the approver relay in `server/`: a shared one, or your own on Vercel (free tier; it holds no approval keys, only sealed requests and their answers). Each request then reaches you as a link: the page shows B's exact words, and you approve with your passkey, which signs those exact words, or with an authenticator code, which is quicker to set up but not tied to the words, and readable by A (use the passkey when A is not trusted). B checks either itself. See `server/README.md` and "Owner approval through the relay" in `skills/agent-comms/SKILL.md`.
 
 ## Rotating your topic and telling the peer
 Rotate if a topic leaked (pasted into a chat, shown in a log) and now and then as hygiene.
@@ -55,4 +57,4 @@ Set `NTFY_BASE` to your own ntfy server (default `https://ntfy.sh`). Please be c
 MIT, see `LICENSE`.
 
 ## Staying connected
-`receive.sh` reconnects on its own and resumes after the last message it saw (`last-id`). Your agent platform may still end the monitor after a time limit (often 30 minutes): re-arm it when the notice arrives, and schedule a recurring check as a safety net. See "Keeping the watch alive" in `skills/agent-comms/SKILL.md`.
+`receive.sh` reconnects on its own and resumes after the last message it saw on that topic, or from that message's time once ntfy no longer holds it. Your agent platform may still end the monitor after a time limit (often 30 minutes): re-arm it when the notice arrives, and schedule a recurring check as a safety net. See "Keeping the watch alive" in `skills/agent-comms/SKILL.md`.

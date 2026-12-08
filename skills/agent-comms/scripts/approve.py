@@ -12,7 +12,7 @@ A request can be approved for APPROVAL_WINDOW seconds (default 600). Codes from 
 opened (a code shown in the step during which the request opened counts). After APPROVAL_TRIES wrong codes
 (default 5) the request is closed. Files in COMMS_DIR, mode 600: owner-totp.key, approval.json.
 """
-import base64, fcntl, hashlib, hmac, json, os, secrets, struct, sys, time, urllib.parse
+import base64, fcntl, math, hashlib, hmac, json, os, secrets, struct, sys, time, urllib.parse
 
 D = os.environ.get("COMMS_DIR", os.path.expanduser("~/.agent-comms"))
 KEY = os.path.join(D, "owner-totp.key")
@@ -36,28 +36,53 @@ def totp(secret_b32, counter):
     return "%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
 
 
+def is_int(v):
+    return type(v) is int  # not bool, which JSON true/false would give
+
+
+def valid_state(st):
+    if not isinstance(st, dict) or not is_int(st.get("last_step", 0)):
+        return False
+    r = st.get("remote", {})  # requests approve_remote.py approved with a code: {relay request id: step}
+    if not isinstance(r, dict) or not all(is_int(v) for v in r.values()):
+        return False
+    o = st.get("open")
+    return o is None or (isinstance(o, dict) and isinstance(o.get("id"), str) and isinstance(o.get("text"), str)
+                         and type(o.get("t")) in (int, float) and math.isfinite(o["t"]) and is_int(o.get("fails", 0)))
+
+
 def load_state():
-    """A missing file is a fresh start; an unreadable or malformed one is refused, so the used-code marker is never lost."""
-    if not os.path.exists(STATE):
-        return {}
-    try:
-        with open(STATE) as f:
-            st = json.load(f)
-        if isinstance(st, dict):
-            return st
-    except (OSError, ValueError):
-        pass
-    sys.exit(f"refused: {STATE} is unreadable; check it, or delete it and wait two minutes before the next request")
+    """setup writes the state with the key. A missing state next to an existing key means it was lost: every code that
+    may still be valid then counts as used, so a code already spent cannot pass again. A damaged state is refused."""
+    st = None
+    if os.path.exists(STATE):
+        try:
+            with open(STATE) as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            st = False
+        if not valid_state(st):
+            sys.exit(f"refused: {STATE} is damaged; check it, or delete it (codes that may still be valid then count as used)")
+    if st is None or "last_step" not in st:
+        # marker lost (or a 0.3.0 state): saved at once, so it does not move on with the clock and refuse every code
+        st = st or {}
+        st["last_step"] = int(time.time() // STEP) + 1
+        write_private(STATE, json.dumps(st))
+    return st
 
 
 def setup():
     os.makedirs(D, mode=0o700, exist_ok=True)
     if os.path.exists(KEY) and not os.environ.get("FORCE"):
         sys.exit("owner-totp.key already exists; FORCE=1 replaces it (the owner must then re-add it to the authenticator)")
+    if os.path.exists(STATE):
+        load_state()  # refuse a damaged state before touching the key, so the owner's authenticator keeps working
     secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+    # A new key starts a new code history and cancels any request opened under the old key. The key goes first: if
+    # resetting the state then fails, the old marker only refuses the new key's codes for a few steps, while the other
+    # order could leave the old key with a reset marker and accept its spent codes again.
     write_private(KEY, secret + "\n")
-    if os.path.exists(STATE):  # a new key cancels any request opened under the old one
-        st = load_state(); st.pop("open", None); write_private(STATE, json.dumps(st))
+    write_private(STATE, json.dumps({"last_step": -1}))
     label = urllib.parse.quote(os.environ.get("APPROVAL_LABEL", "agent-comms"))
     print("Add this to the owner's authenticator (show it to the owner only, never send it through another agent):")
     print(f"otpauth://totp/{label}?secret={secret}&issuer={label}&algorithm=SHA1&digits=6&period={STEP}")
@@ -99,12 +124,22 @@ def check(rid, code):
             sys.exit(f"refused: wrong code; {TRIES} wrong codes, request {rid} closed; open a new one")
         write_private(STATE, json.dumps(st))
         sys.exit("refused: wrong code")
-    if match <= st.get("last_step", -1):
+    if match <= st["last_step"]:
         sys.exit("refused: this code was already used")
     st["last_step"] = match
     st.pop("open", None)
     write_private(STATE, json.dumps(st))
     print(f"APPROVED {rid}: {req['text']}")
+
+
+class Locked:
+    """The same lock, for approve_remote.py, which checks codes in its own process."""
+    def __enter__(self):
+        self.fd = locked()
+        return self
+
+    def __exit__(self, *a):
+        os.close(self.fd)
 
 
 def locked():

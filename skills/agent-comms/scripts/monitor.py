@@ -5,7 +5,7 @@ ENC1 and ENC2 payloads are decrypted with the age identity. Pieces of a multi-pi
 (kind, id, N) until all N arrive, then printed as one "[ENC] text" message. A message with no new piece for PIECE_TIMEOUT
 seconds (default 120) is reported as incomplete. PENDING_FILE keeps the buffers across reconnects.
 Anything else is printed as unverified."""
-import base64, json, os, re, select, subprocess, sys, time, zlib
+import base64, json, math, os, re, select, subprocess, sys, time, zlib
 
 KEY = sys.argv[1]
 LAST = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
@@ -44,10 +44,60 @@ def save():
     os.replace(tmp, PENDING)
 
 
+CACHE = int(os.environ.get("NTFY_CACHE", "43200"))       # how long ntfy keeps a message
+LEGACY = os.environ.get("LEGACY_LAST")                    # receive.sh sets it to last-id
+LEGACY_TOPIC = os.environ.get("LEGACY_TOPIC", "")         # ...and the topic this receiver reads
+LEGACY_INBOX = os.environ.get("LEGACY_INBOX", "")         # ...and inbox-topic.txt: last-id follows the current inbox only
+MAX_SEEN = 10000                                          # ids remembered at most
+
+
+def _saved():
+    """The checkpoint: {id: time} of the messages seen while ntfy may still replay them. The first line is the latest."""
+    seen = {}
+    try:
+        for line in open(LAST).read().splitlines():
+            p = line.split()
+            t = int(p[1])
+            for i in p[:1] + p[2:]:                         # "<id> <time> [more ids of that time]"
+                seen.setdefault(i, t)
+    except (OSError, ValueError, IndexError, TypeError):
+        pass
+    return seen
+
+
+def _current():
+    """A receiver still reading an inbox rotated away from does not touch last-id: 0.3.x would use it on the new one."""
+    if not LEGACY_INBOX:
+        return True
+    try:
+        return open(LEGACY_INBOX).read().strip() == LEGACY_TOPIC
+    except OSError:
+        return False
+
+
 def remember(m):
-    if LAST and m.get("id"):
-        with open(LAST, "w") as f:
-            f.write(m["id"])
+    # receive.sh resumes after the first line's id while ntfy holds it, else from its time. A replay (from that time, or
+    # ntfy's whole cache for an id it never cached) is filtered by id alone: what was seen is skipped, nothing else is,
+    # whatever its time says.
+    if LAST and isinstance(m.get("id"), str) and m["id"].isalnum():
+        t = m.get("time")
+        t = int(t) if type(t) in (int, float) and math.isfinite(t) and t > 0 else int(time.time())
+        SEEN.pop(m["id"], None)
+        SEEN[m["id"]] = t
+        cut = time.time() - CACHE - 3600
+        keep = [(i, ti) for i, ti in SEEN.items() if i == m["id"] or ti >= cut][-MAX_SEEN:]  # the current id stays, whatever its stamp
+        SEEN.clear(); SEEN.update(keep)
+        tmp = f"{LAST}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            f.write("".join(f"{i} {ti}\n" for i, ti in [(m["id"], t)] + [e for e in keep[::-1] if e[0] != m["id"]]))
+        os.replace(tmp, LAST)
+        if LEGACY and _current():  # last-id, as receive.sh before 0.4.0 reads it, so going back resumes from here too
+            with open(f"{LEGACY}.{os.getpid()}.tmp", "w") as f:
+                f.write(m["id"])
+            os.replace(f"{LEGACY}.{os.getpid()}.tmp", LEGACY)
+
+
+SEEN = _saved() if LAST else {}
 
 
 def decrypt(b64):
@@ -168,6 +218,8 @@ def process(line):
     except ValueError:
         return
     if not isinstance(m, dict) or m.get("event") != "message":
+        return
+    if isinstance(m.get("id"), str) and m["id"] in SEEN:                                     # already shown, before a reconnect or a re-arm
         return
     handle(m)
     remember(m)
