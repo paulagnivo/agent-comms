@@ -122,7 +122,12 @@ COMMS_DIR="$T/b" "$HERE/send.sh" "new topic one" >/dev/null
 OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
 echo "$OUT" | grep -q "new topic one" || fail "receive.sh missed the first message on a new topic: $OUT"
 [ "$(ls "$T"/a/last-* | grep -vc last-id)" = 2 ] || fail "the new topic did not get its own saved id"
-[ -s "$T/a/last-id" ] || fail "receive.sh did not keep last-id for a receiver from before 0.4.0"
+# going back to 0.3.x: its receive.sh asks ntfy for what came after last-id, so last-id must hold the latest id, even if
+# a pass stopped between writing the checkpoint and last-id (the next pass puts it right)
+gone_back() { curl -s "$NTFY_BASE/$(cat "$T/a/inbox-topic.txt")/json?since=$(cat "$T/a/last-id")" | grep -c '"event": *"message"'; }
+[ "$(gone_back)" = 0 ] || fail "a 0.3.x receiver would repeat messages after going back"
+echo "idold" > "$T/a/last-id"; receive_new "$T/a" >/dev/null
+[ "$(gone_back)" = 0 ] || fail "a stale last-id was not put right, so a 0.3.x receiver would repeat messages"
 ok "receive falls back to the saved time once the id expires, and keeps one saved id per topic"
 
 # --- multi-piece messages: text fixtures are written by Python so they contain real UTF-8 ---

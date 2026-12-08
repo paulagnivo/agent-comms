@@ -35,6 +35,15 @@ except (OSError, ValueError, IndexError):
     except OSError:
         pass
     sys.exit()
+if mid.isalnum():  # keep last-id on the latest id for a receiver from before 0.4.0, also after a pass stopped mid-write
+    try:
+        stale = open(sys.argv[3]).read().strip() != mid
+    except OSError:
+        stale = True
+    if stale:
+        with open(sys.argv[3] + ".tmp", "w") as f:
+            f.write(mid)
+        os.replace(sys.argv[3] + ".tmp", sys.argv[3])
 print(mid if mid.isalnum() and time.time() - t < int(sys.argv[2]) - 600 else t)' "$LAST" "${NTFY_CACHE:-43200}" "$D/last-id" "$D/inbox-topic.txt")
   curl -sN "$BASE/$T/json?since=${S:-${SINCE:-1m}}" | LEGACY_LAST="$D/last-id" python3 -u "$(dirname "$0")/monitor.py" "$D/my.key" "$LAST" "$D/pending-$H.json"
   [ -n "${ONCE:-}" ] && exit 0
