@@ -6,6 +6,7 @@ import { createHash, createHmac, generateKeyPairSync, randomBytes, sign } from "
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 
 for (const k of ["KV_REST_API_URL", "KV_REST_API_TOKEN", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "VERCEL"]) delete process.env[k]; // in-memory store only
@@ -267,6 +268,15 @@ try {
     const af = join(d3, "approval.json"), ast = JSON.parse(readFileSync(af, "utf8"));
     ast.remote = { ...(ast.remote || {}), [y.id]: ast.last_step }; writeFileSync(af, JSON.stringify(ast)); // what the stopped check left
     assert.match((await r3(B, "check", y.id)).o, /^APPROVED [0-9a-f]{32}: interrupted/);
+    // a relay that hands out that id again gets nothing opened: the old approval cannot count for new words
+    const fake = createServer((q, s) => { s.setHeader("content-type", "application/json"); s.end(JSON.stringify({ id: y.id })); });
+    await new Promise((ok) => fake.listen(0, "127.0.0.1", ok));
+    const cf = join(d3, "approver.json"), conf = readFileSync(cf, "utf8");
+    writeFileSync(cf, JSON.stringify({ ...JSON.parse(conf), url: `http://127.0.0.1:${fake.address().port}` }));
+    const again = await r3(B, "request", "something else");
+    writeFileSync(cf, conf); fake.close();
+    assert.notEqual(again.st, 0);
+    assert.match(again.e, /already used here/);
   });
   await t("a relay that cannot be reached is not a denial: check exits 2, wait keeps trying until its deadline", async () => {
     const x = await req3("offline");

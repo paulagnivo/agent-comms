@@ -311,7 +311,8 @@ def setup(url, agent):
     url = f"{u.scheme}://{u.netloc}"
     if not re.fullmatch(r"[A-Za-z0-9 ._-]{1,40}", agent):
         sys.exit("AGENT: 1 to 40 letters, digits, spaces, dots, dashes or underscores")
-    write_private(CONF, json.dumps({"url": url.rstrip("/"), "agent": agent, "passkeys": []}))
+    with locked():  # a check in flight decides with the passkeys trusted when it decides, not those it started with
+        write_private(CONF, json.dumps({"url": url.rstrip("/"), "agent": agent, "passkeys": []}))
     print(f"Owner: open {url.rstrip('/')}/setup on your phone and tap Create passkey (or reuse the code you saved")
     print("from an earlier agent). Then give the code it shows straight to this agent, never through another agent.")
     print("This agent then runs: approve_remote.py add-passkey <code>")
@@ -388,8 +389,16 @@ def request(text):
     if not r or not re.fullmatch(r"[0-9a-f]{32}", str(r.get("id"))):
         sys.exit("refused: the relay gave no request id")
     rid = r["id"]
-    with locked():
+    ap = approve_module() if totp else None
+    with locked(), (ap.Locked() if ap else _nolock()):
         st = state()
+        # A relay that hands out an id again could make an old decision count for this request: refuse any id seen before.
+        try:
+            recorded = rid in ap.load_state().get("remote", {}) if ap else False
+        except SystemExit:
+            recorded = False  # damaged approval.json: codes are off for this request anyway
+        if rid in st["open"] or rid in st["used"] or recorded:
+            sys.exit(f"refused: the relay gave an id already used here ({rid}); nothing was opened. Do not trust this relay.")
         st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "totp": totp, "kfp": kfp,
                            "creds": creds, "seen": 0, "fails": 0, "key": b64u(k)}
         st["open"] = {i: o for i, o in st["open"].items() if time.time() - o["t"] < 2 * REQUEST_TTL}
@@ -440,6 +449,7 @@ def check(rid, quiet=False, shown=None):
         mine = st["open"].get(rid)
         if not mine:
             sys.exit(f"refused: {rid} was decided by another check meanwhile")
+        c = conf()  # the passkeys trusted now: a setup since this check began has removed the others
         ast = None
         if ap:
             try:
