@@ -370,6 +370,7 @@ def code_window():
 def request(text):
     c = conf()
     totp = os.path.exists(os.path.join(D, "owner-totp.key"))
+    kfp = key_fp() if totp else ""  # the key this request is opened under, taken before anything is sent
     if not c.get("passkeys") and not totp:
         sys.exit("refused: no way to approve yet; the owner sets up a passkey (approve_remote.py setup prints how) or an authenticator (approve.py setup)")
     if not text.strip() or len(text) > 2000:
@@ -389,7 +390,7 @@ def request(text):
     rid = r["id"]
     with locked():
         st = state()
-        st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "totp": totp, "kfp": key_fp() if totp else "",
+        st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "totp": totp, "kfp": kfp,
                            "creds": creds, "seen": 0, "fails": 0, "key": b64u(k)}
         st["open"] = {i: o for i, o in st["open"].items() if time.time() - o["t"] < 2 * REQUEST_TTL}
         write_private(STATE, json.dumps(st))
