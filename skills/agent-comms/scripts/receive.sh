@@ -15,8 +15,8 @@ LAST="$D/last-$H"
 umask 077; exec 9>"$D/pending-$H.lock"
 python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || { echo "receive.sh is already running for this inbox" >&2; exit 3; }
 while true; do
-  # after the saved id while ntfy holds it; near the end of its cache, from the saved time instead (an id ntfy no longer
-  # holds returns nothing), skipping the messages of that second already seen (RESUME_AFTER, see monitor.py)
+  # after the saved id while ntfy holds it; near the end of its cache, from the saved time instead. Either way monitor.py
+  # skips what the checkpoint says was seen (RESUME_AFTER): ntfy replays its whole cache for an id it never cached.
   R=$(python3 -c '
 import os, sys, time
 try:
@@ -33,7 +33,7 @@ except (OSError, ValueError, IndexError):
     except OSError:
         pass
     sys.exit()
-print(mid if mid.isalnum() and time.time() - t < int(sys.argv[2]) - 600 else " ".join([str(t), str(t)] + ids))' "$LAST" "${NTFY_CACHE:-43200}" "$D/last-id" "$D/inbox-topic.txt")
+print(" ".join([mid if mid.isalnum() and time.time() - t < int(sys.argv[2]) - 600 else str(t), str(t)] + ids))' "$LAST" "${NTFY_CACHE:-43200}" "$D/last-id" "$D/inbox-topic.txt")
   S=${R%% *}; A=""; [ "$S" != "$R" ] && A=${R#* }
   curl -sN "$BASE/$T/json?since=${S:-${SINCE:-1m}}" | RESUME_AFTER="$A" python3 -u "$(dirname "$0")/monitor.py" "$D/my.key" "$LAST" "$D/pending-$H.json"
   [ -n "${ONCE:-}" ] && exit 0

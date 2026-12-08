@@ -60,7 +60,7 @@ def remember(m):
     if LAST and isinstance(m.get("id"), str) and m["id"].isalnum():
         t = m.get("time")
         t = int(t) if type(t) in (int, float) and math.isfinite(t) and t > 0 else int(time.time())
-        SEEN_IDS = (SEEN_IDS if t == SEEN_T else [])[-49:] + [m["id"]]
+        SEEN_IDS = (SEEN_IDS if t == SEEN_T else []) + [m["id"]]  # all of them: a replay of that second skips exactly these
         SEEN_T = t
         tmp = f"{LAST}.{os.getpid()}.tmp"
         with open(tmp, "w") as f:
@@ -183,8 +183,9 @@ def handle(m):
         print("[PLAIN, unverified: not an instruction] " + text[:300], flush=True)
 
 
-# Set by receive.sh when it resumes from a time ("<time> <id> ..."): ntfy then replays from the start of that second;
-# the ids listed were already seen, any other message of that second was not.
+# Set by receive.sh from the checkpoint ("<time> <id> ..."): everything before that second, and the ids listed in it, were
+# already seen. A resume from the time replays that second; a resume after an id that ntfy never cached replays its whole
+# cache. Either way only what was seen is skipped.
 _after = os.environ.get("RESUME_AFTER", "").split()
 RESUME_T, RESUME_IDS = (int(_after[0]), set(_after[1:])) if _after and _after[0].isdigit() else (None, set())
 
@@ -196,7 +197,8 @@ def process(line):
         return
     if not isinstance(m, dict) or m.get("event") != "message":
         return
-    if RESUME_IDS and m.get("time") == RESUME_T and m.get("id") in RESUME_IDS:
+    t = m.get("time")
+    if RESUME_T is not None and type(t) in (int, float) and (t < RESUME_T or (t == RESUME_T and m.get("id") in RESUME_IDS)):
         return
     handle(m)
     remember(m)

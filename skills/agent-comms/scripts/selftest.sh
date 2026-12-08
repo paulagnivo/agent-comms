@@ -79,6 +79,18 @@ echo "$OUT" | grep -q "unsaved neighbour" || fail "receive.sh skipped a message 
 echo "${M% *} ${M#* } ${M% *}" > "$LASTF"
 OUT=$(NTFY_CACHE=600 ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
 echo "$OUT" | grep -q "unsaved neighbour" && fail "receive.sh repeated a message it had saved: $OUT"
+# the default path: a recent saved id that ntfy never cached makes it replay its whole cache; only what was seen is skipped
+SEEN=$(curl -s "$NTFY_BASE/$(cat "$T/a/inbox-topic.txt")/json" | python3 -c 'import json,sys
+ms = [json.loads(l) for l in sys.stdin]; t = ms[-1]["time"]
+print(" ".join(m["id"] for m in ms[:-1] if m["time"] == t))')   # the rest of its second, seen
+echo "idnotcached ${M#* } idnotcached $SEEN" > "$LASTF"
+OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+echo "$OUT" | grep -q "unsaved neighbour" || fail "receive.sh skipped an unseen message after an uncached id: $OUT"
+echo "$OUT" | grep -q "later still\|resume one" && fail "receive.sh repeated older messages after an uncached id: $OUT"
+# every id seen in the checkpoint's second is kept, however many, so a replay of that second repeats none of them
+python3 -c 'import json; [print(json.dumps({"event": "message", "id": f"idx{i}", "time": 1000, "message": "x"})) for i in range(80)]' |
+  python3 "$HERE/monitor.py" "$T/a/my.key" "$T/many" "$T/many.json" >/dev/null 2>&1
+[ "$(wc -w < "$T/many")" = 82 ] || fail "the checkpoint dropped ids seen in its second: $(wc -w < "$T/many") words"
 age_file() { python3 -c 'import os,sys,time; os.utime(sys.argv[1], (time.time() - 3600,) * 2)' "$1"; }   # an hour old, on Linux and macOS
 # a last-id from before 0.4.0: its id is used if the inbox was not rotated since, else everything cached is replayed
 rm "$LASTF"; echo "${M% *}" > "$T/a/last-id"; age_file "$T/a/inbox-topic.txt"

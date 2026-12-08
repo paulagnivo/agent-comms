@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tiny in-memory stand-in for ntfy.sh used by selftest.sh. POST /topic stores a message; GET /topic/json returns them as ntfy JSON lines, after the id given in since= when there is one, or from a Unix time; an id it does not hold returns nothing."""
+"""Tiny in-memory stand-in for ntfy.sh used by selftest.sh. POST /topic stores a message; GET /topic/json returns them as ntfy JSON lines, after the id given in since= when there is one, or from a Unix time; an id it does not hold replays everything, as ntfy does."""
 import http.server, json, sys, time, urllib.parse
 
 store = {}
@@ -20,7 +20,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         msgs = store.get(topic, [])
         if since.startswith("id"):
             ids = [m[0] for m in msgs]
-            msgs = msgs[ids.index(since) + 1:] if since in ids else []
+            msgs = msgs[ids.index(since) + 1:] if since in ids else msgs
         elif since.isdigit():
             msgs = [m for m in msgs if m[2] >= int(since)]
         for mid, m, t in msgs:
