@@ -96,6 +96,13 @@ python3 -c 'import json,sys; [print(json.dumps({"event": "message", "id": f"idx{
 printf '{"event": "message", "id": "idold", "time": 1000, "message": "x"}\n' |
   python3 "$HERE/monitor.py" "$T/a/my.key" "$T/many" "$T/many.json" >/dev/null 2>&1
 [ "$(head -1 "$T/many")" = "idold 1000" ] && [ "$(wc -l < "$T/many")" = 81 ] || fail "an old-stamped message dropped kept ids: $(wc -l < "$T/many") lines"
+# an old-stamped message sent twice in one stream is shown once; an id that is not a string does not stop the receiver
+OUT=$(printf '%s\n' '{"event": "message", "id": "iddup", "time": 1000, "message": "twice"}' \
+  '{"event": "message", "id": ["bad"], "time": 1000, "message": "odd id"}' \
+  '{"event": "message", "id": "iddup", "time": 1000, "message": "twice"}' '{"event": "message", "id": "idafter", "time": 1000, "message": "still here"}' |
+  python3 "$HERE/monitor.py" "$T/a/my.key" "$T/many" "$T/many.json" 2>&1)
+[ "$(echo "$OUT" | grep -c twice)" = 1 ] || fail "an old-stamped message was shown twice: $OUT"
+echo "$OUT" | grep -q "still here" || fail "a message with an odd id stopped the receiver: $OUT"
 # an unseen message is never dropped for its time alone, even if it is stamped before the checkpoint
 printf '{"event": "message", "id": "idearly", "time": %s, "message": "stamped early"}\n' $((NOW - 100)) |
   python3 "$HERE/monitor.py" "$T/a/my.key" "$T/many" "$T/many.json" 2>&1 | grep -q "stamped early" || fail "an unseen message stamped before the checkpoint was dropped"

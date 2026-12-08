@@ -298,8 +298,6 @@ def verify_assertion(a, c, mine):
 
 def setup(url, agent):
     os.makedirs(D, mode=0o700, exist_ok=True)
-    if os.path.exists(CONF) and not os.environ.get("FORCE"):
-        sys.exit("approver.json already exists; FORCE=1 replaces it (its passkeys are then forgotten)")
     u = urllib.parse.urlsplit(url)
     try:
         u.port
@@ -312,6 +310,8 @@ def setup(url, agent):
     if not re.fullmatch(r"[A-Za-z0-9 ._-]{1,40}", agent):
         sys.exit("AGENT: 1 to 40 letters, digits, spaces, dots, dashes or underscores")
     with locked():  # a check in flight decides with the passkeys trusted when it decides, not those it started with
+        if os.path.exists(CONF) and not os.environ.get("FORCE"):  # under the lock: two first setups cannot both pass
+            sys.exit("approver.json already exists; FORCE=1 replaces it (its passkeys are then forgotten)")
         write_private(CONF, json.dumps({"url": url.rstrip("/"), "agent": agent, "passkeys": []}))
     print(f"Owner: open {url.rstrip('/')}/setup on your phone and tap Create passkey (or reuse the code you saved")
     print("from an earlier agent). Then give the code it shows straight to this agent, never through another agent.")

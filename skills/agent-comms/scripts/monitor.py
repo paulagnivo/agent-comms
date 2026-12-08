@@ -72,7 +72,7 @@ def remember(m):
         SEEN.pop(m["id"], None)
         SEEN[m["id"]] = t
         cut = time.time() - CACHE - 3600
-        keep = [(i, ti) for i, ti in SEEN.items() if ti >= cut][-MAX_SEEN:]
+        keep = [(i, ti) for i, ti in SEEN.items() if i == m["id"] or ti >= cut][-MAX_SEEN:]  # the current id stays, whatever its stamp
         SEEN.clear(); SEEN.update(keep)
         tmp = f"{LAST}.{os.getpid()}.tmp"
         with open(tmp, "w") as f:
@@ -202,7 +202,7 @@ def process(line):
         return
     if not isinstance(m, dict) or m.get("event") != "message":
         return
-    if m.get("id") in SEEN:                                     # already shown, before a reconnect or a re-arm
+    if isinstance(m.get("id"), str) and m["id"] in SEEN:                                     # already shown, before a reconnect or a re-arm
         return
     handle(m)
     remember(m)
