@@ -128,6 +128,11 @@ gone_back() { curl -s "$NTFY_BASE/$(cat "$T/a/inbox-topic.txt")/json?since=$(cat
 [ "$(gone_back)" = 0 ] || fail "a 0.3.x receiver would repeat messages after going back"
 echo "idold" > "$T/a/last-id"; receive_new "$T/a" >/dev/null
 [ "$(gone_back)" = 0 ] || fail "a stale last-id was not put right, so a 0.3.x receiver would repeat messages"
+# a receiver still on an inbox rotated away from leaves last-id alone: 0.3.x would use that id on the new inbox
+cp "$T/a/last-id" "$T/lid.before"
+printf '{"event": "message", "id": "idrotated", "time": %s, "message": "old inbox"}\n' "$NOW" |
+  LEGACY_LAST="$T/a/last-id" LEGACY_TOPIC="rotated-away" LEGACY_INBOX="$T/a/inbox-topic.txt" python3 "$HERE/monitor.py" "$T/a/my.key" "$T/rot" "$T/rot.json" >/dev/null 2>&1
+cmp -s "$T/a/last-id" "$T/lid.before" || fail "a receiver on a rotated-away inbox changed last-id"
 ok "receive falls back to the saved time once the id expires, and keeps one saved id per topic"
 
 # --- multi-piece messages: text fixtures are written by Python so they contain real UTF-8 ---

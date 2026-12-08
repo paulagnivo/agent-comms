@@ -6,7 +6,7 @@
 # seconds, default 43200, ntfy.sh's 12 hours), else from that time; with nothing saved, from SINCE ago (default 1m). Partly received
 # pieces are kept in pending-<topic hash>.json (one per inbox, so concurrent monitors do not clash) and reported as incomplete after PIECE_TIMEOUT seconds (default 120).
 # Run it as a background monitor; the monitor tool still ends it after its own time limit (often 30 minutes),
-# so re-arm it as soon as that notice arrives.
+# so re-arm it as soon as that notice arrives. ONCE=1: one pass over what ntfy holds now (poll=1), then exit.
 D="${COMMS_DIR:-$HOME/.agent-comms}"
 BASE="${NTFY_BASE:-https://ntfy.sh}"
 T=$(cat "$D/inbox-topic.txt") || exit 1
@@ -45,7 +45,7 @@ if mid.isalnum():  # keep last-id on the latest id for a receiver from before 0.
             f.write(mid)
         os.replace(sys.argv[3] + ".tmp", sys.argv[3])
 print(mid if mid.isalnum() and time.time() - t < int(sys.argv[2]) - 600 else t)' "$LAST" "${NTFY_CACHE:-43200}" "$D/last-id" "$D/inbox-topic.txt")
-  curl -sN "$BASE/$T/json?since=${S:-${SINCE:-1m}}" | LEGACY_LAST="$D/last-id" python3 -u "$(dirname "$0")/monitor.py" "$D/my.key" "$LAST" "$D/pending-$H.json"
+  curl -sN "$BASE/$T/json?since=${S:-${SINCE:-1m}}${ONCE:+&poll=1}" | LEGACY_LAST="$D/last-id" LEGACY_TOPIC="$T" LEGACY_INBOX="$D/inbox-topic.txt" python3 -u "$(dirname "$0")/monitor.py" "$D/my.key" "$LAST" "$D/pending-$H.json"
   [ -n "${ONCE:-}" ] && exit 0
   sleep "${RECONNECT_DELAY:-3}"
 done

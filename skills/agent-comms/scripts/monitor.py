@@ -46,6 +46,8 @@ def save():
 
 CACHE = int(os.environ.get("NTFY_CACHE", "43200"))       # how long ntfy keeps a message
 LEGACY = os.environ.get("LEGACY_LAST")                    # receive.sh sets it to last-id
+LEGACY_TOPIC = os.environ.get("LEGACY_TOPIC", "")         # ...and the topic this receiver reads
+LEGACY_INBOX = os.environ.get("LEGACY_INBOX", "")         # ...and inbox-topic.txt: last-id follows the current inbox only
 MAX_SEEN = 10000                                          # ids remembered at most
 
 
@@ -61,6 +63,16 @@ def _saved():
     except (OSError, ValueError, IndexError, TypeError):
         pass
     return seen
+
+
+def _current():
+    """A receiver still reading an inbox rotated away from does not touch last-id: 0.3.x would use it on the new one."""
+    if not LEGACY_INBOX:
+        return True
+    try:
+        return open(LEGACY_INBOX).read().strip() == LEGACY_TOPIC
+    except OSError:
+        return False
 
 
 def remember(m):
@@ -79,7 +91,7 @@ def remember(m):
         with open(tmp, "w") as f:
             f.write("".join(f"{i} {ti}\n" for i, ti in [(m["id"], t)] + [e for e in keep[::-1] if e[0] != m["id"]]))
         os.replace(tmp, LAST)
-        if LEGACY:  # last-id, as receive.sh before 0.4.0 reads it, so going back resumes from here too
+        if LEGACY and _current():  # last-id, as receive.sh before 0.4.0 reads it, so going back resumes from here too
             with open(f"{LEGACY}.{os.getpid()}.tmp", "w") as f:
                 f.write(m["id"])
             os.replace(f"{LEGACY}.{os.getpid()}.tmp", LEGACY)
