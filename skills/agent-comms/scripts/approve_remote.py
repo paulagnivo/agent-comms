@@ -393,16 +393,23 @@ def request(text):
     with locked(), (ap.Locked() if ap else _nolock()):
         st = state()
         # A relay that hands out an id again could make an old decision count for this request: refuse any id seen before.
+        recorded, codes_off = False, ""
         try:
             recorded = rid in ap.load_state().get("remote", {}) if ap else False
-        except SystemExit:
-            recorded = False  # damaged approval.json: codes are off for this request anyway
+        except SystemExit as e:
+            # damaged approval.json: the id cannot be checked against it, so this request never takes a code, even once
+            # the file is repaired (a record there for a reused id would otherwise approve these words)
+            if not creds:
+                sys.exit(f"refused: approval.json is damaged ({e}) and no passkey is set up; nothing was opened")
+            totp, codes_off = False, f"NOTE {rid}: codes are off for this request, approval.json is damaged ({e}); a passkey still works"
         if rid in st["open"] or rid in st["used"] or recorded:
             sys.exit(f"refused: the relay gave an id already used here ({rid}); nothing was opened. Do not trust this relay.")
         st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "totp": totp, "kfp": kfp,
                            "creds": creds, "seen": 0, "fails": 0, "key": b64u(k)}
         st["open"] = {i: o for i, o in st["open"].items() if time.time() - o["t"] < 2 * REQUEST_TTL}
         write_private(STATE, json.dumps(st))
+    if codes_off:
+        print(codes_off, file=sys.stderr)
     link = f"{c['url']}/a/{rid}#{b64u(k)}"
     print(f"APPROVAL REQUEST {rid}: {text}")
     print(f"APPROVAL LINK for the owner: {link}")

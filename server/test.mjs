@@ -308,6 +308,15 @@ try {
     assert.equal(readFileSync(af, "utf8"), "{broken", "the damaged file is left for the owner to look at");
     writeFileSync(af, keep);
     assert.match((await r3(B, "check", x.id)).e, /already decided, APPROVED at /);
+    // a request opened while approval.json is damaged never takes a code, even if a record for its id appears on repair
+    writeFileSync(af, "{broken");
+    const yr = await r3(B, "request", "opened while damaged");
+    assert.match(yr.e, /codes are off for this request/);
+    const y = { id: yr.o.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1] };
+    const ast2 = JSON.parse(keep); ast2.remote = { ...(ast2.remote || {}), [y.id]: 1 }; writeFileSync(af, JSON.stringify(ast2));
+    const cy = await r3(B, "check", y.id);
+    assert.doesNotMatch(cy.o, /^APPROVED/, cy.o + cy.e);
+    writeFileSync(af, keep);
   });
   await t("codes end with APPROVAL_WINDOW (EXPIRED, not a wrong-code denial) and with a replaced authenticator key", async () => {
     const d4 = mkdtempSync(join(tmpdir(), "approver4-"));
