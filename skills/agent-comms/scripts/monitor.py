@@ -76,7 +76,7 @@ def remember(m):
         SEEN.clear(); SEEN.update(keep)
         tmp = f"{LAST}.{os.getpid()}.tmp"
         with open(tmp, "w") as f:
-            f.write("".join(f"{i} {ti}\n" for i, ti in [(m["id"], t)] + keep[::-1][1:]))
+            f.write("".join(f"{i} {ti}\n" for i, ti in [(m["id"], t)] + [e for e in keep[::-1] if e[0] != m["id"]]))
         os.replace(tmp, LAST)
 
 

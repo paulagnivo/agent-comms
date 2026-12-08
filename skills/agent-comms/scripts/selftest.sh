@@ -92,6 +92,10 @@ NOW=$(date +%s)
 python3 -c 'import json,sys; [print(json.dumps({"event": "message", "id": f"idx{i}", "time": int(sys.argv[1]), "message": "x"})) for i in range(80)]' "$NOW" |
   python3 "$HERE/monitor.py" "$T/a/my.key" "$T/many" "$T/many.json" >/dev/null 2>&1
 [ "$(wc -l < "$T/many")" = 80 ] || fail "the checkpoint dropped ids seen in its second: $(wc -l < "$T/many") lines"
+# a message stamped older than the ids kept (a clock set back) is saved first and drops none of them
+printf '{"event": "message", "id": "idold", "time": 1000, "message": "x"}\n' |
+  python3 "$HERE/monitor.py" "$T/a/my.key" "$T/many" "$T/many.json" >/dev/null 2>&1
+[ "$(head -1 "$T/many")" = "idold 1000" ] && [ "$(wc -l < "$T/many")" = 81 ] || fail "an old-stamped message dropped kept ids: $(wc -l < "$T/many") lines"
 # an unseen message is never dropped for its time alone, even if it is stamped before the checkpoint
 printf '{"event": "message", "id": "idearly", "time": %s, "message": "stamped early"}\n' $((NOW - 100)) |
   python3 "$HERE/monitor.py" "$T/a/my.key" "$T/many" "$T/many.json" 2>&1 | grep -q "stamped early" || fail "an unseen message stamped before the checkpoint was dropped"
