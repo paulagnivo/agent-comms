@@ -414,7 +414,7 @@ def try_code(ap, ast, mine, code):
     return "approved", match
 
 
-def check(rid, quiet=False):
+def check(rid, quiet=False, shown=None):
     c = conf()
     if not re.fullmatch(r"[0-9a-f]{32}", rid):
         sys.exit("refused: bad request id")
@@ -495,6 +495,9 @@ def check(rid, quiet=False):
             write_private(STATE, json.dumps(st))
             if not quiet:
                 print(f"PENDING {rid}" + (f": {note}" if note else ""))
+            elif note and shown is not None and note not in shown:
+                shown.add(note)  # wait: each note once, as it happens, while it keeps waiting
+                print(f"NOTE {rid}: {note}", file=sys.stderr, flush=True)
             return 3
         del st["open"][rid]
         st["used"][rid] = {"t": int(time.time()), "outcome": outcome}
@@ -533,9 +536,10 @@ def _safe_verify(a, c, mine):
 
 def wait(rid, secs):
     end = time.time() + secs
+    shown = set()
     while True:
         try:
-            rc = check(rid, quiet=True)
+            rc = check(rid, quiet=True, shown=shown)
         except Unreachable:
             rc = 3  # the relay did not answer this time; keep trying until the deadline
         if rc != 3:

@@ -253,6 +253,12 @@ try {
     assert.equal(c.st, 3, c.o + c.e);
     assert.match(c.o, /had run out/);
     assert.equal(JSON.parse(readFileSync(f, "utf8")).open[x.id].fails, 0);
+    const z = await req3("slow, waited on");
+    const sz = JSON.parse(readFileSync(f, "utf8")); sz.open[z.id].t -= 200; writeFileSync(f, JSON.stringify(sz));
+    assert.equal((await code3(z, await codeAt(-4))).status, 200);
+    const w = await r3(B, "wait", z.id, "6");
+    assert.equal(w.st, 3, w.o + w.e);
+    assert.equal((w.e.match(/NOTE [0-9a-f]{32}: .*had run out/g) || []).length, 1, w.e); // wait says it once
     const y = await req3("interrupted");
     const af = join(d3, "approval.json"), ast = JSON.parse(readFileSync(af, "utf8"));
     ast.remote = { ...(ast.remote || {}), [y.id]: ast.last_step }; writeFileSync(af, JSON.stringify(ast)); // what the stopped check left
