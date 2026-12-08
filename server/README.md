@@ -17,7 +17,7 @@ Each request reaches you as one message, and nothing to approve goes back throug
 
 ## Set up an agent (once per agent)
 
-1. On B, from `skills/agent-comms` in this repository (where the other commands below run too): `scripts/approve_remote.py setup https://<relay> helper-b` (any name).
+1. On B, from `skills/agent-comms` in this repository (where B's other `scripts/…` commands below run too): `scripts/approve_remote.py setup https://<relay> helper-b` (any name).
 2. On your phone, open `https://<relay>/setup` and tap **Create passkey**. It syncs through your passkey provider (iCloud Keychain, Google Password Manager, 1Password …). The page then shows a code: copy it, and keep a copy in your notes, because the same code works for all your agents that use this relay. A passkey belongs to the relay's site name: if you move to a relay at another address, create a passkey there.
 3. Give the code straight to B, never through another agent: B runs `scripts/approve_remote.py add-passkey <code>`. The code isn't secret, but if another agent passed it along, it could swap in a key of its own.
 4. For codes as well (or instead): on B, `scripts/approve.py setup` prints the authenticator key; add it to your authenticator yourself. In Apple Passwords, set the entry's website to the relay's address, and Safari offers the code on the page.
@@ -42,7 +42,7 @@ No other settings: the relay holds no approval keys. Upstash keeps only sealed r
 - **Only you can approve.** B checks a signature with your passkey's public key, and a code with the authenticator key, both of which you gave it yourself. Codes work once, and five wrong ones (`APPROVAL_TRIES` on B) end code approval for that request.
 - **A look-alike link gets nothing.** Your passkey works only on the relay's own site name.
 - **An honest relay can't read requests.** B seals each one with a fresh key that sits only in the link's `#` part, which browsers never send to a server. The page itself does read it, so a dishonest operator who changed the page could too: if the relay's operator must not see your requests, deploy your own.
-- **What you trust.** You trust the page the relay serves: a dishonest relay operator could change the page to show you one text and sign another. If that matters to you, deploy your own relay. Anyone with the link can deny a request, but so can A by not passing it on. A request waits an hour, for a passkey and for a code alike (a shorter `APPROVAL_WINDOW`, in seconds, on B limits codes), and B accepts each approval once. Each request takes codes on its own; a code that ran out before B saw it costs no try. If the relay keeps an answer, B ignores it once the hour is over.
+- **What you trust.** You trust the page the relay serves: a dishonest relay operator could change the page to show you one text and sign another, or change the setup page to show a passkey code of its own instead of yours, which B would then trust until you remove it (`FORCE=1 scripts/approve_remote.py setup …` starts B's list afresh). If that matters to you, deploy your own relay. Anyone with the link can deny a request, but so can A by not passing it on. A request waits an hour, for a passkey and for a code alike (a shorter `APPROVAL_WINDOW`, in seconds, on B limits codes), and B accepts each approval once. Each request takes codes on its own; a code that ran out before B saw it costs no try. If the relay keeps an answer, B ignores it once the hour is over.
 
 ## Endpoints
 
@@ -59,4 +59,4 @@ Each client address gets 60 writes (new requests and answers) and 3000 reads an 
 
 ## Test
 
-`npm test` (or `node test.mjs`) runs the relay in memory against B's real client and a simulated passkey: setup, the sealed box, wrong site, origin and passkey, no user verification, a fake page from A, codes through the relay, deny, answer order, expiry, the answer cap, an unreachable relay and an interrupted check. `npm run test:browser` runs the real pages in Chromium with a virtual passkey, if Playwright is installed: passkey setup, opening the box, approving with a passkey and with a code, and a damaged link.
+From `server/`: `npm test` (or `node test.mjs`) runs the relay in memory against B's real client and a simulated passkey: setup, the sealed box, wrong site, origin and passkey, no user verification, a fake page from A, codes through the relay, deny, answer order, expiry, the answer cap, an unreachable relay and an interrupted check. `npm run test:browser` runs the real pages in Chromium with a virtual passkey, if Playwright is installed: passkey setup, opening the box, approving with a passkey and with a code, and a damaged link.

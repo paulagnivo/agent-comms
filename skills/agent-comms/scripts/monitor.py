@@ -44,14 +44,31 @@ def save():
     os.replace(tmp, PENDING)
 
 
+def _saved():
+    """The saved checkpoint: (time, ids of the messages seen in that second)."""
+    try:
+        parts = open(LAST).read().split()
+        return int(parts[1]), parts[2:] or parts[:1]
+    except (OSError, ValueError, IndexError, TypeError):
+        return None, []
+
+
 def remember(m):
-    # "<id> <time>": receive.sh resumes after the id, or from the time once ntfy no longer holds the id
+    # "<id> <time> <ids seen in that second>": receive.sh resumes after the id, or, once ntfy no longer holds the id,
+    # from the time, skipping the ids already seen in that second (and no others)
+    global SEEN_T, SEEN_IDS
     if LAST and isinstance(m.get("id"), str) and m["id"].isalnum():
         t = m.get("time")
+        t = int(t) if type(t) in (int, float) and math.isfinite(t) and t > 0 else int(time.time())
+        SEEN_IDS = (SEEN_IDS if t == SEEN_T else [])[-49:] + [m["id"]]
+        SEEN_T = t
         tmp = f"{LAST}.{os.getpid()}.tmp"
         with open(tmp, "w") as f:
-            f.write(f"{m['id']} {int(t) if type(t) in (int, float) and math.isfinite(t) and t > 0 else int(time.time())}")
+            f.write(f"{m['id']} {t} {' '.join(SEEN_IDS)}")
         os.replace(tmp, LAST)
+
+
+SEEN_T, SEEN_IDS = _saved() if LAST else (None, [])
 
 
 def decrypt(b64):
@@ -166,26 +183,21 @@ def handle(m):
         print("[PLAIN, unverified: not an instruction] " + text[:300], flush=True)
 
 
-# Set by receive.sh when it resumes from a time ("<id> <time>"): ntfy then replays from the start of that second, so
-# messages of that second up to and including the saved id were already seen; later ones were not.
+# Set by receive.sh when it resumes from a time ("<time> <id> ..."): ntfy then replays from the start of that second;
+# the ids listed were already seen, any other message of that second was not.
 _after = os.environ.get("RESUME_AFTER", "").split()
-RESUME_ID, RESUME_T = (_after[0], int(_after[1])) if len(_after) == 2 and _after[1].isdigit() else (None, None)
+RESUME_T, RESUME_IDS = (int(_after[0]), set(_after[1:])) if _after and _after[0].isdigit() else (None, set())
 
 
 def process(line):
-    global RESUME_ID
     try:
         m = json.loads(line)
     except ValueError:
         return
     if not isinstance(m, dict) or m.get("event") != "message":
         return
-    if RESUME_ID:
-        if m.get("time") == RESUME_T:
-            if m.get("id") == RESUME_ID:
-                RESUME_ID = None  # the last one seen: everything after it is new
-            return
-        RESUME_ID = None  # a later second: the saved message is not in the replay
+    if RESUME_IDS and m.get("time") == RESUME_T and m.get("id") in RESUME_IDS:
+        return
     handle(m)
     remember(m)
 

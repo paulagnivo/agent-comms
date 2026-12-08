@@ -50,7 +50,7 @@ COMMS_DIR="$T/b" "$HERE/send.sh" "resume one" >/dev/null; COMMS_DIR="$T/b" "$HER
 OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
 echo "$OUT" | grep -q "resume two" || fail "receive.sh missed a message: $OUT"
 LASTF=$(ls "$T"/a/last-* 2>/dev/null | head -1)
-grep -Eqx 'id[0-9]+ [0-9]+' "$LASTF" 2>/dev/null || fail "receive.sh did not remember the last message's id and time"
+grep -Eqx 'id[0-9]+ [0-9]+( id[0-9]+)+' "$LASTF" 2>/dev/null || fail "receive.sh did not remember the last message's id and time"
 COMMS_DIR="$T/b" "$HERE/send.sh" "resume three" >/dev/null
 OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
 echo "$OUT" | grep -q "resume three" || fail "receive.sh missed the new message after a re-arm: $OUT"
@@ -70,6 +70,24 @@ COMMS_DIR="$T/b" "$HERE/send.sh" "later still" >/dev/null
 OUT=$(NTFY_CACHE=600 ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
 echo "$OUT" | grep -q "later still" || fail "receive.sh missed a message when resuming from the time: $OUT"
 echo "$OUT" | grep -q "after the cache\|same second" && fail "receive.sh repeated a message when resuming from the time: $OUT"
+# from the time, only the ids already seen in that second are skipped: a message whose id was not saved still arrives
+COMMS_DIR="$T/b" "$HERE/send.sh" "unsaved neighbour" >/dev/null
+M=$(curl -s "$NTFY_BASE/$(cat "$T/a/inbox-topic.txt")/json" | tail -1 | python3 -c 'import json,sys; m=json.load(sys.stdin); print(m["id"], m["time"])')
+echo "idnotcached ${M#* } idnotcached" > "$LASTF"
+OUT=$(NTFY_CACHE=600 ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+echo "$OUT" | grep -q "unsaved neighbour" || fail "receive.sh skipped a message of the saved second that it had not seen: $OUT"
+echo "${M% *} ${M#* } ${M% *}" > "$LASTF"
+OUT=$(NTFY_CACHE=600 ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+echo "$OUT" | grep -q "unsaved neighbour" && fail "receive.sh repeated a message it had saved: $OUT"
+age_file() { python3 -c 'import os,sys,time; os.utime(sys.argv[1], (time.time() - 3600,) * 2)' "$1"; }   # an hour old, on Linux and macOS
+# a last-id from before 0.4.0: its id is used if the inbox was not rotated since, else everything cached is replayed
+rm "$LASTF"; echo "${M% *}" > "$T/a/last-id"; age_file "$T/a/inbox-topic.txt"
+OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+echo "$OUT" | grep -q "unsaved neighbour" && fail "receive.sh repeated a message from before an upgrade: $OUT"
+rm "$T"/a/last-*; echo "idold" > "$T/a/last-id"; age_file "$T/a/last-id"; touch "$T/a/inbox-topic.txt"
+OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
+echo "$OUT" | grep -q "unsaved neighbour" || fail "receive.sh missed messages after an upgrade across a rotation: $OUT"
+rm "$T/a/last-id"
 # the saved id belongs to its topic: after a rotation the new inbox starts on its own and the old id is not used
 OLD=$(cat "$T/a/inbox-topic.txt"); COMMS_DIR="$T/a" "$HERE/rotate.sh" >/dev/null
 COMMS_DIR="$T/b" "$HERE/rotate.sh" apply >/dev/null; COMMS_DIR="$T/a" "$HERE/rotate.sh" finish >/dev/null

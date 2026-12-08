@@ -16,18 +16,24 @@ umask 077; exec 9>"$D/pending-$H.lock"
 python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || { echo "receive.sh is already running for this inbox" >&2; exit 3; }
 while true; do
   # after the saved id while ntfy holds it; near the end of its cache, from the saved time instead (an id ntfy no longer
-  # holds returns nothing), skipping what that second already gave (RESUME_AFTER, see monitor.py)
+  # holds returns nothing), skipping the messages of that second already seen (RESUME_AFTER, see monitor.py)
   R=$(python3 -c '
 import os, sys, time
 try:
-    mid, t = open(sys.argv[1]).read().split(); t = int(t)
-except (OSError, ValueError):
+    p = open(sys.argv[1]).read().split(); mid, t = p[0], int(p[1]); ids = p[2:] or [mid]
+except (OSError, ValueError, IndexError):
+    # last-id from before 0.4.0: its id holds only if the inbox has not been rotated since; otherwise every message
+    # still cached on this inbox is new to us
     try:
-        print(int(os.path.getmtime(sys.argv[3])))   # last-id from before 0.4.0: topic unknown, so only its time (a repeat beats a miss)
+        old = open(sys.argv[3]).read().strip()
+        if old.isalnum() and os.path.getmtime(sys.argv[3]) >= os.path.getmtime(sys.argv[4]):
+            print(old)
+        else:
+            print("all")
     except OSError:
         pass
     sys.exit()
-print(mid if mid.isalnum() and time.time() - t < int(sys.argv[2]) - 600 else f"{t} {mid} {t}")' "$LAST" "${NTFY_CACHE:-43200}" "$D/last-id")
+print(mid if mid.isalnum() and time.time() - t < int(sys.argv[2]) - 600 else " ".join([str(t), str(t)] + ids))' "$LAST" "${NTFY_CACHE:-43200}" "$D/last-id" "$D/inbox-topic.txt")
   S=${R%% *}; A=""; [ "$S" != "$R" ] && A=${R#* }
   curl -sN "$BASE/$T/json?since=${S:-${SINCE:-1m}}" | RESUME_AFTER="$A" python3 -u "$(dirname "$0")/monitor.py" "$D/my.key" "$LAST" "$D/pending-$H.json"
   [ -n "${ONCE:-}" ] && exit 0

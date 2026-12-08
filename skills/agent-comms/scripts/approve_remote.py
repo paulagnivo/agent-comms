@@ -80,9 +80,9 @@ def num(v):
 def state():
     st = load(STATE, {"open": {}, "used": {}})
     o, u = st.get("open"), st.get("used")
-    ok = isinstance(o, dict) and isinstance(u, dict) and all(num(v) for v in u.values()) and all(
+    ok = isinstance(o, dict) and isinstance(u, dict) and all(num(v) or (isinstance(v, dict) and num(v.get("t"))) for v in u.values()) and all(
         isinstance(r, dict) and isinstance(r.get("text"), str) and isinstance(r.get("nonce"), str) and num(r.get("t"))
-        and isinstance(r.get("totp", False), bool) and isinstance(r.get("creds", []), list) and all(isinstance(i, str) for i in r.get("creds", []))
+        and isinstance(r.get("totp", False), bool) and isinstance(r.get("kfp", ""), str) and isinstance(r.get("creds", []), list) and all(isinstance(i, str) for i in r.get("creds", []))
         and type(r.get("seen", 0)) is int and type(r.get("fails", 0)) is int and isinstance(r.get("key", ""), str) for r in o.values())
     if not ok:
         sys.exit(f"refused: {STATE} is damaged; check it, or delete it (its open requests are then forgotten)")
@@ -351,6 +351,14 @@ def approve_module():
     return m
 
 
+def key_fp():
+    """Which authenticator key a request was opened under: a request takes codes only from that key."""
+    try:
+        return hashlib.sha256(open(os.path.join(D, "owner-totp.key"), "rb").read().strip()).hexdigest()[:16]
+    except OSError:
+        return ""
+
+
 def code_window():
     """Codes are taken while the relay keeps the request, unless the owner set a shorter APPROVAL_WINDOW."""
     try:
@@ -381,7 +389,8 @@ def request(text):
     rid = r["id"]
     with locked():
         st = state()
-        st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "totp": totp, "creds": creds, "seen": 0, "fails": 0, "key": b64u(k)}
+        st["open"][rid] = {"text": text, "nonce": nonce, "t": time.time(), "totp": totp, "kfp": key_fp() if totp else "",
+                           "creds": creds, "seen": 0, "fails": 0, "key": b64u(k)}
         st["open"] = {i: o for i, o in st["open"].items() if time.time() - o["t"] < 2 * REQUEST_TTL}
         write_private(STATE, json.dumps(st))
     link = f"{c['url']}/a/{rid}#{b64u(k)}"
@@ -412,6 +421,11 @@ def check(rid, quiet=False):
     with locked():
         mine = state()["open"].get(rid)
     if not mine:
+        done = state()["used"].get(rid)
+        if isinstance(done, dict) and done.get("outcome"):
+            # an earlier check decided it; never given again, so an action is not repeated: see whether it ran
+            when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(done["t"]))
+            sys.exit(f"refused: {rid} is not an open request of this agent: it was already decided, {done['outcome'].upper()} at {when}")
         sys.exit(f"refused: {rid} is not an open request of this agent (already used, or never sent from here)")
     d = http("GET", c["url"] + "/api/answer?" + urllib.parse.urlencode({"id": rid})) or {"answers": [], "open": False}
     answers = d.get("answers") if isinstance(d.get("answers"), list) else []
@@ -425,10 +439,17 @@ def check(rid, quiet=False):
         mine = st["open"].get(rid)
         if not mine:
             sys.exit(f"refused: {rid} was decided by another check meanwhile")
-        ast = ap.load_state() if ap else None
+        ast = None
+        if ap:
+            try:
+                ast = ap.load_state()
+            except SystemExit as e:
+                note = f"codes are off until approval.json is fixed ({e}); a passkey still works"
         outcome = "approved" if ast and rid in ast.get("remote", {}) else None  # a check that stopped after using the code
         expired = not d.get("open") or time.time() - mine["t"] > REQUEST_TTL
-        codes_open = totp and mine.get("fails", 0) < ap.TRIES and time.time() - mine["t"] <= code_window()
+        replaced = bool(totp) and mine.get("kfp", "") != key_fp()  # the authenticator key was replaced since
+        window_over = time.time() - mine["t"] > code_window()
+        codes_open = bool(totp) and ast is not None and not replaced and not window_over and mine.get("fails", 0) < ap.TRIES
         for n, a in enumerate(answers):  # the first answer that decides, in the order the owner gave them
             if outcome or expired:
                 break
@@ -461,7 +482,13 @@ def check(rid, quiet=False):
                 elif res == "late":
                     note = "a code arrived after it had run out; the owner can send a fresh one"
         if not outcome and not expired and totp and not codes_open and not _passkey_for(c, mine):
-            outcome, note = "denied", "too many wrong codes"  # and no passkey on this link to approve with
+            # codes are over for this request, and its link offers no passkey to approve with
+            if mine.get("fails", 0) >= ap.TRIES:
+                outcome, note = "denied", "too many wrong codes"
+            elif replaced:
+                outcome, note = "expired", "the authenticator key was replaced since this request"
+            elif window_over:
+                outcome, note = "expired", "its APPROVAL_WINDOW for codes has passed"
         if not outcome and expired:
             outcome = "expired"
         if not outcome:
@@ -470,8 +497,8 @@ def check(rid, quiet=False):
                 print(f"PENDING {rid}" + (f": {note}" if note else ""))
             return 3
         del st["open"][rid]
-        st["used"][rid] = int(time.time())
-        st["used"] = {k: v for k, v in st["used"].items() if time.time() - v < 7 * 86400}
+        st["used"][rid] = {"t": int(time.time()), "outcome": outcome}
+        st["used"] = {k: v for k, v in st["used"].items() if time.time() - (v["t"] if isinstance(v, dict) else v) < 7 * 86400}
         write_private(STATE, json.dumps(st))
     if outcome == "approved":
         print(f"APPROVED {rid}: {mine['text']}")
@@ -479,7 +506,7 @@ def check(rid, quiet=False):
     if outcome == "denied":
         print(f"DENIED {rid}: {mine['text']}" + (f" ({note})" if note else ""))
     else:
-        print(f"EXPIRED {rid}: the owner did not approve in time")
+        print(f"EXPIRED {rid}: " + (note if note else "the owner did not approve in time"))
     return 1
 
 

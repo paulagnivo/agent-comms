@@ -274,6 +274,38 @@ try {
     assert.notEqual(r.st, 0);
     assert.match(r.e, /too long for the relay/);
   });
+  await t("a damaged approval.json turns codes off but leaves the passkey working; a decided id says how it was decided", async () => {
+    const x = await req3("passkey despite damage");
+    const af = join(d3, "approval.json"), keep = readFileSync(af, "utf8");
+    writeFileSync(af, "{broken");
+    assert.equal((await code3(x, await codeAt(0))).status, 200);
+    const c = await r3(B, "check", x.id);
+    assert.equal(c.st, 3, c.o + c.e);
+    assert.match(c.o, /codes are off until approval\.json is fixed/);
+    const p = openBox(x.k, (await (await fetch(`${base}/api/request?id=${x.id}`)).json()).box);
+    assert.equal((await approve(x.id, assertWith(phone, challengeOf(p)))).status, 200);
+    assert.equal((await r3(B, "check", x.id)).st, 0);
+    assert.equal(readFileSync(af, "utf8"), "{broken", "the damaged file is left for the owner to look at");
+    writeFileSync(af, keep);
+    assert.match((await r3(B, "check", x.id)).e, /already decided, APPROVED at /);
+  });
+  await t("codes end with APPROVAL_WINDOW (EXPIRED, not a wrong-code denial) and with a replaced authenticator key", async () => {
+    const d4 = mkdtempSync(join(tmpdir(), "approver4-"));
+    const r4 = (env, script, ...a) => new Promise((ok) => { const p = spawn("python3", ["-B", script, ...a], { env: { ...process.env, COMMS_DIR: d4, ...env } }); let o = "", e = ""; p.stdout.on("data", (d) => (o += d)); p.stderr.on("data", (d) => (e += d)); p.on("close", (st) => ok({ st, o, e })); });
+    await r4({}, B, "setup", base, "helper-e");
+    await r4({}, A, "setup");
+    const o1 = (await r4({}, B, "request", "short window")).o, id1 = o1.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1];
+    const f = join(d4, "approver-state.json"), st = JSON.parse(readFileSync(f, "utf8"));
+    st.open[id1].t -= 120; writeFileSync(f, JSON.stringify(st));
+    const c = await r4({ APPROVAL_WINDOW: "60" }, B, "check", id1);
+    assert.equal(c.st, 1, c.o + c.e);
+    assert.match(c.o, /^EXPIRED .*APPROVAL_WINDOW/);
+    const o2 = (await r4({}, B, "request", "old key")).o, id2 = o2.match(/APPROVAL REQUEST ([0-9a-f]{32})/)[1];
+    await r4({ FORCE: "1" }, A, "setup");
+    const d = await r4({}, B, "check", id2);
+    assert.equal(d.st, 1, d.o + d.e);
+    assert.match(d.o, /^EXPIRED .*key was replaced/);
+  });
   console.log(`server test passed: ${ok} checks`);
 } finally {
   server.close();
