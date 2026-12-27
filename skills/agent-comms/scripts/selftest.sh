@@ -56,6 +56,24 @@ OUT=$(ONCE=1 COMMS_DIR="$T/a" "$HERE/receive.sh")
 echo "$OUT" | grep -q "resume three" || fail "receive.sh missed the new message after a re-arm: $OUT"
 echo "$OUT" | grep -q "resume one\|resume two" && fail "receive.sh repeated a message after a re-arm: $OUT"
 ok "receive resumes after the last id without repeats"
+# WAIT: stays quiet while nothing is new, drops a dead connection, prints the message and exits
+mkdir "$T/w"; cp "$T/a/my.key" "$T/w/"; echo stall-w > "$T/w/inbox-topic.txt"
+rc=0; OUT=$(WAIT=1 STALL_TIMEOUT=2 COMMS_DIR="$T/w" timeout 8 "$HERE/receive.sh") || rc=$?
+[ "$rc" = 124 ] && [ -z "$OUT" ] || fail "WAIT ended without a message (exit $rc): $OUT"
+echo stall-w2 > "$T/w/inbox-topic.txt"; curl -s -o /dev/null -d "after the stall" "$NTFY_BASE/stall-w2"
+rc=0; OUT=$(WAIT=1 STALL_TIMEOUT=2 COMMS_DIR="$T/w" timeout 20 "$HERE/receive.sh") || rc=$?
+[ "$rc" = 0 ] && echo "$OUT" | grep -q "after the stall" || fail "WAIT did not recover from a dead connection (exit $rc): $OUT"
+ok "WAIT drops a dead connection, and exits only once a message is in"
+[ "$(WAIT=1 WAIT_MAX=2 COMMS_DIR="$T/w" timeout 10 "$HERE/receive.sh")" = "[no new message: start receive.sh again to keep listening]" ] || fail "WAIT did not end by itself at WAIT_MAX"
+ok "WAIT ends by itself when nothing comes in"
+# a first message sent long after the first start, while no receiver ran, is still read
+echo first-w > "$T/w/inbox-topic.txt"; rm -f "$T"/w/last-*; receive_new "$T/w" >/dev/null
+grep -Eqx -- '- [0-9]+' "$T"/w/last-* || fail "receive.sh did not save its start time"
+sed -i.bak "s/.*/- $(($(date +%s) - 3000))/" "$T"/w/last-*; rm -f "$T"/w/last-*.bak
+curl -s -o /dev/null -d "first ever" "$NTFY_BASE/first-w"
+receive_new "$T/w" | grep -q "first ever" || fail "the first message after a gap was missed"
+receive_new "$T/w" | grep -q "first ever" && fail "the first message was repeated"
+ok "the first message after a gap is read once"
 # once ntfy no longer holds the saved id, receive.sh resumes from the saved time instead of getting nothing
 echo "id999 $(($(date +%s) - 50000))" > "$LASTF"
 COMMS_DIR="$T/b" "$HERE/send.sh" "after the cache" >/dev/null
